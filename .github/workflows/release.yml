@@ -4,6 +4,7 @@ on:
     tags:
       - '*'
       - '!nightly'   # the rolling nightly tag is handled by nightly.yml
+      - '!configurator-v*' # GUI bundle releases are handled separately
 permissions:
   contents: write
 jobs:
