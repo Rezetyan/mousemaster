@@ -63,16 +63,20 @@ jobs:
         shell: pwsh
         run: |
           ./configurator/build.ps1
+          $reportPath = Join-Path $env:RUNNER_TEMP 'release-self-test.log'
+          $acceptancePath = Join-Path $env:RUNNER_TEMP 'release-acceptance.properties'
           $selfTest = Start-Process `
             -FilePath ./MouseMasterConfigurator.exe `
             -ArgumentList @(
               '--self-test',
-              './configurator/build/release-self-test.log',
-              './configurator/build/release-acceptance.properties'
+              $reportPath,
+              $acceptancePath
             ) `
             -Wait `
             -PassThru
-          Get-Content ./configurator/build/release-self-test.log
+          if (Test-Path -LiteralPath $reportPath) {
+            Get-Content -LiteralPath $reportPath
+          }
           if ($selfTest.ExitCode -ne 0) {
             throw "Configurator self-test failed with exit code $($selfTest.ExitCode)."
           }
