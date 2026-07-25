@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -18,6 +19,8 @@ namespace MouseMasterConfigurator
             Messages.Clear();
             assertionCount = 0;
             acceptanceConfiguration = null;
+            // Never persist language choices made by the headless UI tests.
+            L10n.PersistenceEnabled = false;
             try
             {
                 acceptanceConfiguration = RunAll();
@@ -368,89 +371,203 @@ namespace MouseMasterConfigurator
                 "MouseMasterConfiguratorLayoutTest-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(directory);
             string path = Path.Combine(directory, "mousemaster.properties");
+            UiLanguage originalLanguage = L10n.Language;
             try
             {
                 File.WriteAllText(path, defaultText, new UTF8Encoding(false));
+                L10n.Language = UiLanguage.Chinese;
                 using (var form = new MainForm(path))
                 {
                     form.CreateControl();
                     PerformLayoutRecursively(form);
+                    VerifyHeaderLayout(form, "zh");
+                    VerifyMovementPage(form, "zh");
+                    VerifyMousePage(form, "zh");
+                    AssertLabelsFit(form, "zh");
 
-                    Label pageTitle = FindDescendant<Label>(
+                    ComboBox languageCombo = FindDescendant<ComboBox>(
                         form,
-                        delegate(Label label) { return label.Text == "基础"; });
-                    Label pageDescription = FindDescendant<Label>(
-                        form,
-                        delegate(Label label) { return label.Text == "激活、退出与全局行为"; });
-                    Label focusDescription = FindDescendant<Label>(
-                        form,
-                        delegate(Label label)
-                        {
-                            return label.Text.IndexOf("键盘事件", StringComparison.Ordinal) >= 0;
-                        });
-                    ToggleSwitch focusToggle = FindDescendant<ToggleSwitch>(
-                        form,
-                        delegate(ToggleSwitch toggle) { return true; });
-
+                        delegate(ComboBox combo) { return true; });
                     Assert(
-                        pageTitle != null &&
-                        pageDescription != null &&
-                        pageDescription.Top - pageTitle.Bottom >= 5,
-                        "page title and description have a visible vertical gap");
-                    Assert(
-                        focusDescription != null &&
-                        focusToggle != null &&
-                        focusDescription.Right + 10 <= focusToggle.Left,
-                        "focus description ends before the toggle switch");
-
-                    MethodInfo getStyle = typeof(Control).GetMethod(
-                        "GetStyle",
-                        BindingFlags.Instance | BindingFlags.NonPublic);
-                    bool paintsOpaque = getStyle != null &&
-                        (bool)getStyle.Invoke(focusToggle, new object[] { ControlStyles.Opaque });
-                    Assert(
-                        paintsOpaque && focusToggle.BackColor == AppTheme.Surface,
-                        "toggle switch paints an opaque surface background");
-
-                    NavigationButton movementButton = FindDescendant<NavigationButton>(
-                        form,
-                        delegate(NavigationButton button) { return button.Text == "移动"; });
-                    SelectCategory(form, movementButton);
+                        languageCombo != null && languageCombo.Items.Count == 2,
+                        "sidebar offers a Chinese/English language switcher");
+                    languageCombo.SelectedIndex = 1;
                     PerformLayoutRecursively(form);
-                    IList<NumericUpDown> movementInputs =
-                        FindDescendants<NumericUpDown>(form);
                     Assert(
-                        movementInputs.Count == 2 &&
-                        movementInputs.Any(delegate(NumericUpDown input) { return input.Value == 2200; }) &&
-                        movementInputs.Any(delegate(NumericUpDown input) { return input.Value == 3000; }),
-                        "movement page exposes mouse speed and acceleration inputs (found " +
-                        movementInputs.Count + ": " +
-                        string.Join(
-                            ", ",
-                            movementInputs.Select(
-                                delegate(NumericUpDown input) { return input.Value.ToString(); }).ToArray()) +
-                        ")");
+                        L10n.Language == UiLanguage.English,
+                        "the language switcher activates English");
+                    Assert(
+                        form.Text == L10n.T("app.title"),
+                        "language switch updates the window title");
 
-                    NavigationButton mouseButton = FindDescendant<NavigationButton>(
+                    NavigationButton generalButton = FindDescendant<NavigationButton>(
                         form,
-                        delegate(NavigationButton button) { return button.Text == "鼠标与滚轮"; });
-                    SelectCategory(form, mouseButton);
+                        delegate(NavigationButton button) { return (string)button.Tag == "general"; });
+                    SelectCategory(form, generalButton);
                     PerformLayoutRecursively(form);
-                    IList<NumericUpDown> wheelInputs = FindDescendants<NumericUpDown>(form);
-                    Assert(
-                        wheelInputs.Count == 2 &&
-                        wheelInputs.Any(delegate(NumericUpDown input) { return input.Value == 2000; }) &&
-                        wheelInputs.Any(delegate(NumericUpDown input) { return input.Value == 500; }),
-                        "mouse page exposes wheel speed and acceleration inputs");
+                    VerifyHeaderLayout(form, "en");
+                    VerifyMovementPage(form, "en");
+                    VerifyMousePage(form, "en");
+                    AssertLabelsFit(form, "en");
                 }
             }
             finally
             {
+                L10n.Language = originalLanguage;
                 if (File.Exists(path))
                     File.Delete(path);
                 if (Directory.Exists(directory))
                     Directory.Delete(directory);
             }
+        }
+
+        private static void VerifyHeaderLayout(MainForm form, string languageTag)
+        {
+            Label pageTitle = FindDescendant<Label>(
+                form,
+                delegate(Label label) { return label.Name == "pageTitle"; });
+            Label pageDescription = FindDescendant<Label>(
+                form,
+                delegate(Label label) { return label.Name == "pageDescription"; });
+            Label focusDescription = FindDescendant<Label>(
+                form,
+                delegate(Label label) { return label.Name == "focusDescription"; });
+            ToggleSwitch focusToggle = FindDescendant<ToggleSwitch>(
+                form,
+                delegate(ToggleSwitch toggle) { return true; });
+
+            Assert(
+                pageTitle != null && pageTitle.Text == L10n.T("category.general.title"),
+                "page title shows the general category (" + languageTag + ")");
+            Assert(
+                pageDescription != null &&
+                pageDescription.Text == L10n.T("category.general.description"),
+                "page description shows the general category (" + languageTag + ")");
+            Assert(
+                pageTitle != null &&
+                pageDescription != null &&
+                pageDescription.Top - pageTitle.Bottom >= 5,
+                "page title and description have a visible vertical gap (" + languageTag + ")");
+            Assert(
+                focusDescription != null &&
+                focusToggle != null &&
+                focusDescription.Text == L10n.T("focus.off"),
+                "focus description shows the disabled state (" + languageTag + ")");
+            Assert(
+                focusDescription != null &&
+                focusToggle != null &&
+                focusDescription.Right + 10 <= focusToggle.Left,
+                "focus description ends before the toggle switch (" + languageTag + ")");
+
+            MethodInfo getStyle = typeof(Control).GetMethod(
+                "GetStyle",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            bool paintsOpaque = getStyle != null && focusToggle != null &&
+                (bool)getStyle.Invoke(focusToggle, new object[] { ControlStyles.Opaque });
+            Assert(
+                paintsOpaque && focusToggle.BackColor == AppTheme.Surface,
+                "toggle switch paints an opaque surface background (" + languageTag + ")");
+        }
+
+        private static void VerifyMovementPage(MainForm form, string languageTag)
+        {
+            NavigationButton movementButton = FindDescendant<NavigationButton>(
+                form,
+                delegate(NavigationButton button) { return (string)button.Tag == "movement"; });
+            Assert(
+                movementButton != null && movementButton.Text == L10n.T("category.movement.title"),
+                "movement navigation shows the localized title (" + languageTag + ")");
+            SelectCategory(form, movementButton);
+            PerformLayoutRecursively(form);
+            IList<NumericUpDown> movementInputs = FindDescendants<NumericUpDown>(form);
+            Assert(
+                movementInputs.Count == 2 &&
+                movementInputs.Any(delegate(NumericUpDown input) { return input.Value == 2200; }) &&
+                movementInputs.Any(delegate(NumericUpDown input) { return input.Value == 3000; }),
+                "movement page exposes mouse speed and acceleration inputs (found " +
+                movementInputs.Count + ": " +
+                string.Join(
+                    ", ",
+                    movementInputs.Select(
+                        delegate(NumericUpDown input) { return input.Value.ToString(); }).ToArray()) +
+                ")");
+            AssertLabelsFit(form, languageTag);
+        }
+
+        private static void VerifyMousePage(MainForm form, string languageTag)
+        {
+            NavigationButton mouseButton = FindDescendant<NavigationButton>(
+                form,
+                delegate(NavigationButton button) { return (string)button.Tag == "mouse"; });
+            Assert(
+                mouseButton != null && mouseButton.Text == L10n.T("category.mouse.title"),
+                "mouse navigation shows the localized title (" + languageTag + ")");
+            SelectCategory(form, mouseButton);
+            PerformLayoutRecursively(form);
+            IList<NumericUpDown> wheelInputs = FindDescendants<NumericUpDown>(form);
+            Assert(
+                wheelInputs.Count == 2 &&
+                wheelInputs.Any(delegate(NumericUpDown input) { return input.Value == 2000; }) &&
+                wheelInputs.Any(delegate(NumericUpDown input) { return input.Value == 500; }),
+                "mouse page exposes wheel speed and acceleration inputs");
+            AssertLabelsFit(form, languageTag);
+        }
+
+        /// <summary>
+        /// Guards the DPI-clipping regression: every fixed-size label without
+        /// ellipsis must be large enough for its text, single-line or wrapped.
+        /// </summary>
+        private static void AssertLabelsFit(Control root, string languageTag)
+        {
+            foreach (Control control in AllDescendants(root))
+            {
+                Label label = control as Label;
+                if (label == null || label.AutoSize || label.AutoEllipsis || label.Text.Length == 0)
+                    continue;
+                Size singleLine = TextRenderer.MeasureText(
+                    label.Text,
+                    label.Font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPadding |
+                    TextFormatFlags.SingleLine |
+                    TextFormatFlags.NoPrefix);
+                bool fits = singleLine.Width <= label.Width + 6 &&
+                            singleLine.Height <= label.Height + 6;
+                if (!fits)
+                {
+                    Size wrapped = TextRenderer.MeasureText(
+                        label.Text,
+                        label.Font,
+                        new Size(Math.Max(1, label.Width), int.MaxValue),
+                        TextFormatFlags.NoPadding |
+                        TextFormatFlags.WordBreak |
+                        TextFormatFlags.NoPrefix);
+                    fits = wrapped.Height <= label.Height + 6;
+                }
+                string text = label.Text.Length <= 40 ? label.Text : label.Text.Substring(0, 40) + "…";
+                Assert(
+                    fits,
+                    "label text fits its bounds (" + languageTag + "): \"" + text + "\" needs " +
+                    singleLine.Width + "x" + singleLine.Height + " but has " +
+                    label.Width + "x" + label.Height);
+            }
+        }
+
+        private static IEnumerable<Control> AllDescendants(Control root)
+        {
+            var result = new List<Control>();
+            var stack = new Stack<Control>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                Control current = stack.Pop();
+                foreach (Control child in current.Controls)
+                {
+                    result.Add(child);
+                    stack.Push(child);
+                }
+            }
+            return result;
         }
 
         private static T FindDescendant<T>(Control root, Predicate<T> predicate)

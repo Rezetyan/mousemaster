@@ -11,16 +11,13 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyDescription("GUI configurator for MouseMaster")]
 [assembly: System.Reflection.AssemblyCompany("Rezetyan")]
 [assembly: System.Reflection.AssemblyProduct("MouseMaster Configurator")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
 
 namespace MouseMasterConfigurator
 {
     internal static class Program
     {
-        [DllImport("user32.dll")]
-        private static extern bool SetProcessDPIAware();
-
         [STAThread]
         private static void Main(string[] args)
         {
@@ -49,13 +46,9 @@ namespace MouseMasterConfigurator
                 return;
             }
 
-            try
-            {
-                SetProcessDPIAware();
-            }
-            catch
-            {
-            }
+            // DPI awareness comes from app.manifest (PerMonitorV2); layout metrics
+            // are scaled explicitly via DpiHelper.
+            L10n.Language = L10n.LoadPreference();
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -85,7 +78,7 @@ namespace MouseMasterConfigurator
 
         private static void ShowFatalError(Exception exception)
         {
-            string message = exception == null ? "发生未知错误。" : exception.ToString();
+            string message = exception == null ? L10n.T("error.unknown") : exception.ToString();
             try
             {
                 string logPath = Path.Combine(
@@ -98,7 +91,7 @@ namespace MouseMasterConfigurator
             }
             MessageBox.Show(
                 message,
-                "MouseMaster 配置器错误",
+                L10n.T("error.fatal"),
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
         }

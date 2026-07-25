@@ -48,7 +48,7 @@ namespace MouseMasterConfigurator
             FlatStyle = FlatStyle.Flat;
             FlatAppearance.BorderSize = 0;
             Cursor = Cursors.Hand;
-            Radius = 6;
+            Radius = DpiHelper.S(6);
             FillColor = AppTheme.Surface;
             HoverColor = Color.FromArgb(244, 246, 249);
             PressedColor = Color.FromArgb(236, 239, 244);
@@ -56,7 +56,7 @@ namespace MouseMasterConfigurator
             TextColor = AppTheme.Text;
             BorderThickness = 1;
             Font = AppTheme.Font(9.5f, FontStyle.Regular);
-            Height = 38;
+            Height = DpiHelper.S(38);
         }
 
         public int Radius { get; set; }
@@ -123,16 +123,16 @@ namespace MouseMasterConfigurator
                 TextAlign == ContentAlignment.BottomLeft)
             {
                 alignment = TextFormatFlags.Left;
-                textBounds.X += 14;
-                textBounds.Width -= 28;
+                textBounds.X += DpiHelper.S(14);
+                textBounds.Width -= DpiHelper.S(28);
             }
             else if (TextAlign == ContentAlignment.MiddleRight ||
                      TextAlign == ContentAlignment.TopRight ||
                      TextAlign == ContentAlignment.BottomRight)
             {
                 alignment = TextFormatFlags.Right;
-                textBounds.X += 14;
-                textBounds.Width -= 28;
+                textBounds.X += DpiHelper.S(14);
+                textBounds.Width -= DpiHelper.S(28);
             }
             TextRenderer.DrawText(
                 pevent.Graphics,
@@ -161,6 +161,20 @@ namespace MouseMasterConfigurator
             path.CloseFigure();
             return path;
         }
+
+        /// <summary>
+        /// Grows a button (never below its 96-DPI design width) so its text fits
+        /// in the current language at the current DPI.
+        /// </summary>
+        internal static void FitWidthToText(RoundedButton button, int designMinimumWidth)
+        {
+            Size text = TextRenderer.MeasureText(
+                button.Text,
+                button.Font,
+                new Size(int.MaxValue, int.MaxValue),
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            button.Width = Math.Max(DpiHelper.S(designMinimumWidth), text.Width + DpiHelper.S(30));
+        }
     }
 
     internal sealed class NavigationButton : RoundedButton
@@ -169,11 +183,11 @@ namespace MouseMasterConfigurator
 
         public NavigationButton()
         {
-            Radius = 6;
+            Radius = DpiHelper.S(6);
             BorderThickness = 0;
             TextAlign = ContentAlignment.MiddleLeft;
             Font = AppTheme.Font(10f, FontStyle.Regular);
-            Height = 44;
+            Height = DpiHelper.S(44);
         }
 
         public bool Selected
@@ -197,7 +211,8 @@ namespace MouseMasterConfigurator
             if (!selected)
                 return;
             using (var brush = new SolidBrush(AppTheme.Accent))
-                pevent.Graphics.FillRectangle(brush, 0, 10, 3, Height - 20);
+                pevent.Graphics.FillRectangle(
+                    brush, 0, DpiHelper.S(10), DpiHelper.S(3), Height - DpiHelper.S(20));
         }
     }
 
@@ -213,7 +228,7 @@ namespace MouseMasterConfigurator
                 ControlStyles.UserPaint,
                 true);
             AutoSize = false;
-            Size = new Size(44, 24);
+            Size = DpiHelper.Sz(44, 24);
             BackColor = AppTheme.Surface;
             Cursor = Cursors.Hand;
         }
@@ -222,15 +237,15 @@ namespace MouseMasterConfigurator
         {
             e.Graphics.Clear(BackColor);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            Rectangle track = new Rectangle(0, 2, Width - 1, Height - 5);
+            Rectangle track = new Rectangle(0, DpiHelper.S(2), Width - 1, Height - DpiHelper.S(5));
             using (GraphicsPath trackPath = RoundedButton.RoundedRectangle(track, track.Height / 2))
             using (var trackBrush = new SolidBrush(Checked ? AppTheme.Accent : Color.FromArgb(196, 202, 211)))
                 e.Graphics.FillPath(trackBrush, trackPath);
 
-            int knobSize = Height - 8;
-            int knobX = Checked ? Width - knobSize - 4 : 4;
+            int knobSize = Height - DpiHelper.S(8);
+            int knobX = Checked ? Width - knobSize - DpiHelper.S(4) : DpiHelper.S(4);
             using (var knobBrush = new SolidBrush(Color.White))
-                e.Graphics.FillEllipse(knobBrush, knobX, 4, knobSize, knobSize);
+                e.Graphics.FillEllipse(knobBrush, knobX, DpiHelper.S(4), knobSize, knobSize);
         }
     }
 
@@ -246,7 +261,7 @@ namespace MouseMasterConfigurator
         public BindingRow(ActionDefinition definition)
         {
             Definition = definition;
-            Height = 78;
+            Height = DpiHelper.S(78);
             BackColor = AppTheme.Surface;
             Margin = new Padding(0);
 
@@ -256,8 +271,8 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(10.5f, FontStyle.Regular),
                 ForeColor = AppTheme.Text,
                 Text = definition.Title,
-                Location = new Point(0, 16),
-                Height = 24
+                Location = new Point(0, DpiHelper.S(16)),
+                Height = DpiHelper.S(24)
             };
             descriptionLabel = new Label
             {
@@ -265,14 +280,14 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(8.7f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 Text = definition.Description,
-                Location = new Point(0, 42),
-                Height = 20
+                Location = new Point(0, DpiHelper.S(42)),
+                Height = DpiHelper.S(20)
             };
             bindingButton = new RoundedButton
             {
-                Width = 270,
-                Height = 38,
-                Radius = 6,
+                Width = DpiHelper.S(270),
+                Height = DpiHelper.S(38),
+                Radius = DpiHelper.S(6),
                 FillColor = Color.White,
                 HoverColor = Color.FromArgb(247, 249, 252),
                 PressedColor = Color.FromArgb(239, 243, 249),
@@ -290,9 +305,9 @@ namespace MouseMasterConfigurator
             clearButton = new RoundedButton
             {
                 Text = "×",
-                Width = 30,
-                Height = 30,
-                Radius = 15,
+                Width = DpiHelper.S(30),
+                Height = DpiHelper.S(30),
+                Radius = DpiHelper.S(15),
                 BorderThickness = 0,
                 FillColor = Color.Transparent,
                 HoverColor = AppTheme.DangerSoft,
@@ -315,7 +330,7 @@ namespace MouseMasterConfigurator
                 InitialDelay = 400,
                 ReshowDelay = 100
             };
-            toolTip.SetToolTip(clearButton, "清除该操作的全部快捷键");
+            toolTip.SetToolTip(clearButton, L10n.T("binding.clearTip"));
 
             Controls.Add(titleLabel);
             Controls.Add(descriptionLabel);
@@ -335,7 +350,7 @@ namespace MouseMasterConfigurator
                 ? new List<KeyChord>()
                 : value.Select(delegate(KeyChord chord) { return chord.Clone(); }).ToList();
             string full = bindings.Count == 0
-                ? "点击设置快捷键"
+                ? L10n.T("binding.none")
                 : string.Join(" / ", bindings.Select(delegate(KeyChord chord) { return chord.DisplayText(); }).ToArray());
             string compact;
             if (bindings.Count == 0)
@@ -346,7 +361,7 @@ namespace MouseMasterConfigurator
                 compact = string.Join(
                     " / ",
                     bindings.Take(3).Select(delegate(KeyChord chord) { return chord.DisplayText(); }).ToArray()) +
-                    "  ·  共 " + bindings.Count + " 项";
+                    L10n.F("binding.more", bindings.Count);
 
             bindingButton.Text = compact;
             bindingButton.TextColor = bindings.Count == 0 ? AppTheme.MutedText : AppTheme.Text;
@@ -365,14 +380,14 @@ namespace MouseMasterConfigurator
 
         private void LayoutChildren()
         {
-            const int rightArea = 326;
-            int labelWidth = Math.Max(240, Width - rightArea - 16);
+            int rightArea = DpiHelper.S(326);
+            int labelWidth = Math.Max(DpiHelper.S(240), Width - rightArea - DpiHelper.S(16));
             titleLabel.Width = labelWidth;
             descriptionLabel.Width = labelWidth;
-            bindingButton.Left = Math.Max(labelWidth + 16, Width - 310);
-            bindingButton.Top = 19;
-            clearButton.Left = Width - 30;
-            clearButton.Top = 23;
+            bindingButton.Left = Math.Max(labelWidth + DpiHelper.S(16), Width - DpiHelper.S(310));
+            bindingButton.Top = DpiHelper.S(19);
+            clearButton.Left = Width - DpiHelper.S(30);
+            clearButton.Top = DpiHelper.S(23);
         }
     }
 
@@ -384,7 +399,7 @@ namespace MouseMasterConfigurator
 
         public ToggleOptionRow(string title, string description)
         {
-            Height = 78;
+            Height = DpiHelper.S(78);
             BackColor = AppTheme.Surface;
             Margin = new Padding(0);
             titleLabel = new Label
@@ -393,8 +408,8 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(10.5f, FontStyle.Regular),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(0, 16),
-                Height = 24
+                Location = new Point(0, DpiHelper.S(16)),
+                Height = DpiHelper.S(24)
             };
             descriptionLabel = new Label
             {
@@ -402,13 +417,13 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(8.7f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(0, 42),
-                Height = 20
+                Location = new Point(0, DpiHelper.S(42)),
+                Height = DpiHelper.S(20)
             };
             toggle = new ToggleSwitch
             {
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(Width - 44, 27)
+                Location = new Point(Width - DpiHelper.S(44), DpiHelper.S(27))
             };
             toggle.CheckedChanged += delegate
             {
@@ -440,7 +455,7 @@ namespace MouseMasterConfigurator
 
         private void LayoutChildren()
         {
-            int labelWidth = Math.Max(240, Width - 80);
+            int labelWidth = Math.Max(DpiHelper.S(240), Width - DpiHelper.S(80));
             titleLabel.Width = labelWidth;
             descriptionLabel.Width = labelWidth;
             toggle.Left = Width - toggle.Width;
@@ -457,7 +472,7 @@ namespace MouseMasterConfigurator
         public NumericOptionRow(NumericSettingDefinition definition, int value)
         {
             Definition = definition;
-            Height = 78;
+            Height = DpiHelper.S(78);
             BackColor = AppTheme.Surface;
             Margin = new Padding(0);
 
@@ -467,8 +482,8 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(10.5f, FontStyle.Regular),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(0, 16),
-                Height = 24
+                Location = new Point(0, DpiHelper.S(16)),
+                Height = DpiHelper.S(24)
             };
             descriptionLabel = new Label
             {
@@ -476,8 +491,8 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(8.7f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(0, 42),
-                Height = 20
+                Location = new Point(0, DpiHelper.S(42)),
+                Height = DpiHelper.S(20)
             };
             valueInput = new NumericUpDown
             {
@@ -492,7 +507,7 @@ namespace MouseMasterConfigurator
                 Maximum = Math.Max(definition.Maximum, value),
                 Increment = definition.Increment,
                 Value = Math.Max(definition.Minimum, value),
-                Size = new Size(160, 32),
+                Size = DpiHelper.Sz(160, 32),
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
                 AccessibleName = definition.Title
             };
@@ -502,7 +517,7 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(9f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Size = new Size(58, 32),
+                Size = DpiHelper.Sz(58, 32),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
@@ -541,10 +556,10 @@ namespace MouseMasterConfigurator
         private void LayoutChildren()
         {
             unitLabel.Left = Width - unitLabel.Width;
-            unitLabel.Top = 23;
-            valueInput.Left = unitLabel.Left - 8 - valueInput.Width;
-            valueInput.Top = 23;
-            int labelWidth = Math.Max(240, valueInput.Left - 16);
+            unitLabel.Top = DpiHelper.S(23);
+            valueInput.Left = unitLabel.Left - DpiHelper.S(8) - valueInput.Width;
+            valueInput.Top = DpiHelper.S(23);
+            int labelWidth = Math.Max(DpiHelper.S(240), valueInput.Left - DpiHelper.S(16));
             titleLabel.Width = labelWidth;
             descriptionLabel.Width = labelWidth;
         }

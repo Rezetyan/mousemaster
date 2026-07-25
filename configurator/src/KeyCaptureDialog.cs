@@ -11,10 +11,13 @@ namespace MouseMasterConfigurator
     {
         private readonly ActionDefinition definition;
         private readonly List<KeyChord> pending;
-        private readonly ListBox shortcutList;
-        private readonly RoundedButton captureButton;
-        private readonly Label captureHint;
-        private readonly RoundedButton removeButton;
+        private ListBox shortcutList;
+        private RoundedButton captureButton;
+        private Label captureHint;
+        private RoundedButton removeButton;
+        private RoundedButton clearButton;
+        private RoundedButton cancelButton;
+        private RoundedButton saveButton;
         private bool capturing;
         private string pendingModifier;
 
@@ -25,7 +28,7 @@ namespace MouseMasterConfigurator
                 ? new List<KeyChord>()
                 : current.Select(delegate(KeyChord chord) { return chord.Clone(); }).ToList();
 
-            Text = "设置快捷键";
+            Text = L10n.T("dialog.title");
             StartPosition = FormStartPosition.CenterParent;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -33,17 +36,29 @@ namespace MouseMasterConfigurator
             ShowInTaskbar = false;
             KeyPreview = true;
             BackColor = AppTheme.PageBackground;
-            ClientSize = new Size(570, 500);
+            ClientSize = DpiHelper.Sz(570, 500);
+            AutoScaleMode = AutoScaleMode.None;
             Font = AppTheme.Font(9.5f, FontStyle.Regular);
 
+            BuildContents();
+            RefreshList();
+        }
+
+        public IList<KeyChord> Result
+        {
+            get { return pending.Select(delegate(KeyChord chord) { return chord.Clone(); }).ToList(); }
+        }
+
+        private void BuildContents()
+        {
             var title = new Label
             {
                 Text = definition.Title,
                 Font = AppTheme.Font(16f, FontStyle.Bold),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(28, 24),
-                Size = new Size(514, 32)
+                Location = DpiHelper.Pt(28, 24),
+                Size = DpiHelper.Sz(514, 32)
             };
             var description = new Label
             {
@@ -51,16 +66,16 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(9f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(29, 59),
-                Size = new Size(512, 42)
+                Location = DpiHelper.Pt(29, 59),
+                Size = DpiHelper.Sz(512, 42)
             };
 
             captureButton = new RoundedButton
             {
-                Text = "点击后按下快捷键",
-                Location = new Point(28, 112),
-                Size = new Size(514, 56),
-                Radius = 7,
+                Text = L10n.T("dialog.capture"),
+                Location = DpiHelper.Pt(28, 112),
+                Size = DpiHelper.Sz(514, 56),
+                Radius = DpiHelper.S(7),
                 BorderColor = Color.FromArgb(195, 207, 228),
                 BorderThickness = 1,
                 FillColor = Color.White,
@@ -74,25 +89,25 @@ namespace MouseMasterConfigurator
             captureHint = new Label
             {
                 Text = definition.AllowModifiers
-                    ? "支持 Ctrl、Shift、Alt、Win 组合；单独松开修饰键可绑定修饰键本身。"
-                    : "此操作仅支持单键。",
+                    ? L10n.T("dialog.hintModifiers")
+                    : L10n.T("dialog.hintSingle"),
                 Font = AppTheme.Font(8.5f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(29, 177),
-                Size = new Size(512, 22),
+                Location = DpiHelper.Pt(29, 177),
+                Size = DpiHelper.Sz(512, 22),
                 TextAlign = ContentAlignment.MiddleLeft
             };
 
             shortcutList = new ListBox
             {
-                Location = new Point(28, 210),
-                Size = new Size(514, 166),
+                Location = DpiHelper.Pt(28, 210),
+                Size = DpiHelper.Sz(514, 166),
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = AppTheme.Font(10f, FontStyle.Regular),
                 IntegralHeight = false,
                 DrawMode = DrawMode.OwnerDrawFixed,
-                ItemHeight = 32,
+                ItemHeight = DpiHelper.S(32),
                 BackColor = Color.White,
                 ForeColor = AppTheme.Text
             };
@@ -100,9 +115,8 @@ namespace MouseMasterConfigurator
 
             removeButton = new RoundedButton
             {
-                Text = "删除选中项",
-                Location = new Point(28, 388),
-                Size = new Size(112, 38),
+                Text = L10n.T("dialog.remove"),
+                Height = DpiHelper.S(38),
                 FillColor = Color.White,
                 HoverColor = AppTheme.DangerSoft,
                 PressedColor = Color.FromArgb(250, 220, 220),
@@ -117,11 +131,10 @@ namespace MouseMasterConfigurator
                 RefreshList();
             };
 
-            var clearButton = new RoundedButton
+            clearButton = new RoundedButton
             {
-                Text = "全部清除",
-                Location = new Point(150, 388),
-                Size = new Size(96, 38),
+                Text = L10n.T("dialog.clear"),
+                Height = DpiHelper.S(38),
                 FillColor = Color.White,
                 HoverColor = AppTheme.DangerSoft,
                 PressedColor = Color.FromArgb(250, 220, 220),
@@ -135,24 +148,22 @@ namespace MouseMasterConfigurator
                 RefreshList();
             };
 
-            var cancelButton = new RoundedButton
+            cancelButton = new RoundedButton
             {
-                Text = "取消",
+                Text = L10n.T("dialog.cancel"),
                 DialogResult = DialogResult.Cancel,
-                Location = new Point(300, 447),
-                Size = new Size(92, 38),
+                Height = DpiHelper.S(38),
                 FillColor = Color.White,
                 HoverColor = Color.FromArgb(245, 247, 249),
                 PressedColor = Color.FromArgb(237, 240, 244),
                 BorderColor = AppTheme.Border,
                 TextColor = AppTheme.Text
             };
-            var saveButton = new RoundedButton
+            saveButton = new RoundedButton
             {
-                Text = "使用这些快捷键",
+                Text = L10n.T("dialog.save"),
                 DialogResult = DialogResult.OK,
-                Location = new Point(402, 447),
-                Size = new Size(140, 38),
+                Height = DpiHelper.S(38),
                 FillColor = AppTheme.Accent,
                 HoverColor = AppTheme.AccentHover,
                 PressedColor = Color.FromArgb(30, 64, 175),
@@ -160,6 +171,17 @@ namespace MouseMasterConfigurator
                 TextColor = Color.White,
                 Font = AppTheme.Font(9.5f, FontStyle.Bold)
             };
+
+            RoundedButton.FitWidthToText(removeButton, 112);
+            RoundedButton.FitWidthToText(clearButton, 96);
+            RoundedButton.FitWidthToText(cancelButton, 92);
+            RoundedButton.FitWidthToText(saveButton, 140);
+            removeButton.Location = DpiHelper.Pt(28, 388);
+            clearButton.Location = new Point(removeButton.Right + DpiHelper.S(10), DpiHelper.S(388));
+            saveButton.Left = ClientSize.Width - DpiHelper.S(28) - saveButton.Width;
+            saveButton.Top = DpiHelper.S(447);
+            cancelButton.Left = saveButton.Left - DpiHelper.S(10) - cancelButton.Width;
+            cancelButton.Top = DpiHelper.S(447);
 
             Controls.Add(title);
             Controls.Add(description);
@@ -173,12 +195,32 @@ namespace MouseMasterConfigurator
 
             AcceptButton = saveButton;
             CancelButton = cancelButton;
-            RefreshList();
         }
 
-        public IList<KeyChord> Result
+        protected override void WndProc(ref Message message)
         {
-            get { return pending.Select(delegate(KeyChord chord) { return chord.Clone(); }).ToList(); }
+            if (message.Msg == DpiHelper.WmDpiChanged)
+            {
+                int newDpi = DpiHelper.DpiFromWParam(message.WParam);
+                if (newDpi != (int)Math.Round(DpiHelper.Factor * 96))
+                {
+                    DpiHelper.UpdateForDpi(newDpi);
+                    RebuildForDpi();
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        private void RebuildForDpi()
+        {
+            capturing = false;
+            pendingModifier = null;
+            SuspendLayout();
+            Controls.Clear();
+            ClientSize = DpiHelper.Sz(570, 500);
+            BuildContents();
+            RefreshList();
+            ResumeLayout(true);
         }
 
         protected override bool ProcessCmdKey(ref Message message, Keys keyData)
@@ -189,7 +231,7 @@ namespace MouseMasterConfigurator
             Keys keyCode = keyData & Keys.KeyCode;
             if (KeyCaptureMap.IsReservedPlaceholderKey(keyCode))
             {
-                captureHint.Text = "F24 由配置器保留用于表示已清空的绑定，请选择其他按键。";
+                captureHint.Text = L10n.T("dialog.hintReserved");
                 return true;
             }
             string keyName = KeyCaptureMap.ToMouseMasterKey(keyCode);
@@ -199,7 +241,9 @@ namespace MouseMasterConfigurator
             if (KeyCaptureMap.IsModifierKeyCode(keyCode))
             {
                 pendingModifier = KeyCaptureMap.SpecificModifier(keyCode);
-                captureButton.Text = KeyNames.FriendlyName(pendingModifier) + "（松开以使用）";
+                captureButton.Text = L10n.F(
+                    "dialog.modifierPending",
+                    KeyNames.FriendlyName(pendingModifier));
                 return true;
             }
 
@@ -228,10 +272,10 @@ namespace MouseMasterConfigurator
         {
             capturing = true;
             pendingModifier = null;
-            captureButton.Text = "请按下快捷键…";
+            captureButton.Text = L10n.T("dialog.capturing");
             captureButton.BorderColor = AppTheme.Accent;
             captureButton.FillColor = AppTheme.AccentSoft;
-            captureHint.Text = "正在监听键盘。Esc、Tab、Enter 也可以直接作为快捷键。";
+            captureHint.Text = L10n.T("dialog.hintListening");
             ActiveControl = captureButton;
         }
 
@@ -240,7 +284,7 @@ namespace MouseMasterConfigurator
             if (!definition.AllowModifiers && chord.HasModifiers)
             {
                 System.Media.SystemSounds.Exclamation.Play();
-                captureHint.Text = "此操作仅支持单键，请松开修饰键后重试。";
+                captureHint.Text = L10n.T("dialog.hintRejectCombo");
                 return;
             }
 
@@ -250,12 +294,10 @@ namespace MouseMasterConfigurator
                 pending.Add(chord);
             capturing = false;
             pendingModifier = null;
-            captureButton.Text = definition.AllowMultiple ? "继续添加快捷键" : "重新设置快捷键";
+            captureButton.Text = L10n.T(definition.AllowMultiple ? "dialog.captureMore" : "dialog.captureRedo");
             captureButton.BorderColor = Color.FromArgb(195, 207, 228);
             captureButton.FillColor = Color.White;
-            captureHint.Text = definition.AllowMultiple
-                ? "可以继续添加备用键；保存后会自动处理冲突。"
-                : "保存后会自动检查并处理冲突。";
+            captureHint.Text = L10n.T(definition.AllowMultiple ? "dialog.hintMore" : "dialog.hintDone");
             RefreshList();
         }
 
@@ -286,7 +328,11 @@ namespace MouseMasterConfigurator
                 e.Graphics,
                 chord.DisplayText(),
                 list.Font,
-                new Rectangle(e.Bounds.X + 12, e.Bounds.Y, e.Bounds.Width - 24, e.Bounds.Height),
+                new Rectangle(
+                    e.Bounds.X + DpiHelper.S(12),
+                    e.Bounds.Y,
+                    e.Bounds.Width - DpiHelper.S(24),
+                    e.Bounds.Height),
                 AppTheme.Text,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
         }

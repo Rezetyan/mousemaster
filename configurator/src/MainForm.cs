@@ -18,32 +18,47 @@ namespace MouseMasterConfigurator
         private string loadedSourceText;
         private bool dirty;
         private bool suppressToggleEvents;
+        private bool suppressLanguageEvents;
         private string selectedCategoryId = "general";
 
         private TableLayoutPanel mainLayout;
         private FlowLayoutPanel rowsPanel;
+        private Panel bottomBar;
+        private Label subtitleLabel;
+        private Label fileCaptionLabel;
+        private ComboBox languageCombo;
         private Label pageTitle;
         private Label pageDescription;
         private TextBox searchBox;
         private Panel conflictPanel;
         private Label conflictLabel;
         private Label statusLabel;
+        private RoundedButton restoreButton;
+        private RoundedButton reloadButton;
         private RoundedButton saveButton;
         private ToggleSwitch focusToggle;
         private Label focusTitle;
         private Label focusDescription;
+
+        private string statusMessage;
+        private Color statusColor = Color.Empty;
+        private ActionDefinition conflictCurrent;
+        private IList<ConflictChange> conflictChanges;
 
         public MainForm(string configurationPath)
         {
             this.configurationPath = Path.GetFullPath(configurationPath);
             engine = new ConfiguratorEngine();
 
-            Text = "MouseMaster 个性化配置";
+            Text = L10n.T("app.title");
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = AppTheme.PageBackground;
-            ClientSize = new Size(1180, 790);
-            MinimumSize = new Size(980, 650);
-            AutoScaleMode = AutoScaleMode.Dpi;
+            ClientSize = DpiHelper.Sz(1180, 790);
+            MinimumSize = DpiHelper.Sz(980, 650);
+            // Layout metrics are scaled explicitly through DpiHelper; the built-in
+            // auto-scaler would be a no-op here because the whole tree is created
+            // at the current DPI.
+            AutoScaleMode = AutoScaleMode.None;
             Font = AppTheme.Font(9.5f, FontStyle.Regular);
 
             InitializeLayout();
@@ -67,20 +82,20 @@ namespace MouseMasterConfigurator
                 Padding = new Padding(0)
             };
             mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 136f));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, DpiHelper.S(136)));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0f));
             mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 72f));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, DpiHelper.S(72)));
 
             Panel header = BuildHeader();
             conflictPanel = BuildConflictPanel();
             rowsPanel = BuildRowsPanel();
-            Panel bottom = BuildBottomBar();
+            bottomBar = BuildBottomBar();
 
             mainLayout.Controls.Add(header, 0, 0);
             mainLayout.Controls.Add(conflictPanel, 0, 1);
             mainLayout.Controls.Add(rowsPanel, 0, 2);
-            mainLayout.Controls.Add(bottom, 0, 3);
+            mainLayout.Controls.Add(bottomBar, 0, 3);
             Controls.Add(mainLayout);
             mainLayout.BringToFront();
 
@@ -92,9 +107,9 @@ namespace MouseMasterConfigurator
             var sidebar = new Panel
             {
                 Dock = DockStyle.Left,
-                Width = 240,
+                Width = DpiHelper.S(240),
                 BackColor = AppTheme.Sidebar,
-                Padding = new Padding(18, 20, 18, 16)
+                Padding = DpiHelper.Pd(18, 20, 18, 16)
             };
             sidebar.Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -104,8 +119,8 @@ namespace MouseMasterConfigurator
 
             var logo = new LogoControl
             {
-                Location = new Point(18, 20),
-                Size = new Size(38, 38)
+                Location = DpiHelper.Pt(18, 20),
+                Size = DpiHelper.Sz(38, 38)
             };
             var brand = new Label
             {
@@ -113,48 +128,66 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(12.5f, FontStyle.Bold),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(66, 20),
-                Size = new Size(158, 23)
+                Location = DpiHelper.Pt(66, 20),
+                Size = DpiHelper.Sz(158, 26)
             };
-            var subtitle = new Label
+            subtitleLabel = new Label
             {
-                Text = "个性化配置",
+                Text = L10n.T("sidebar.subtitle"),
                 Font = AppTheme.Font(8.8f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(66, 44),
-                Size = new Size(158, 20)
+                Location = DpiHelper.Pt(66, 47),
+                Size = DpiHelper.Sz(158, 20)
             };
             sidebar.Controls.Add(logo);
             sidebar.Controls.Add(brand);
-            sidebar.Controls.Add(subtitle);
+            sidebar.Controls.Add(subtitleLabel);
 
-            int top = 96;
+            int top = DpiHelper.S(96);
             foreach (CategoryDefinition category in BindingCatalog.Categories)
             {
                 var button = new NavigationButton
                 {
                     Text = category.Title,
                     Tag = category.Id,
-                    Location = new Point(18, top),
-                    Size = new Size(204, 44),
+                    Location = new Point(DpiHelper.S(18), top),
+                    Size = DpiHelper.Sz(204, 44),
                     Selected = category.Id == selectedCategoryId
                 };
                 button.Click += OnCategoryClick;
                 navigationButtons.Add(button);
                 sidebar.Controls.Add(button);
-                top += 50;
+                top += DpiHelper.S(50);
             }
 
-            var fileCaption = new Label
+            languageCombo = new ComboBox
             {
-                Text = "当前配置文件",
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Font = AppTheme.Font(9.5f, FontStyle.Regular),
+                ForeColor = AppTheme.Text,
+                BackColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
+                Location = new Point(DpiHelper.S(18), sidebar.Height - DpiHelper.S(126)),
+                Width = DpiHelper.S(204)
+            };
+            languageCombo.Items.Add("简体中文");
+            languageCombo.Items.Add("English");
+            suppressLanguageEvents = true;
+            languageCombo.SelectedIndex = L10n.Language == UiLanguage.English ? 1 : 0;
+            suppressLanguageEvents = false;
+            languageCombo.SelectedIndexChanged += OnLanguageChanged;
+
+            fileCaptionLabel = new Label
+            {
+                Text = L10n.T("sidebar.file"),
                 Font = AppTheme.Font(8.5f, FontStyle.Bold),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Size = new Size(204, 20),
+                Size = DpiHelper.Sz(204, 20),
                 Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-                Location = new Point(18, sidebar.Height - 80)
+                Location = new Point(DpiHelper.S(18), sidebar.Height - DpiHelper.S(92))
             };
             var filePath = new Label
             {
@@ -163,16 +196,18 @@ namespace MouseMasterConfigurator
                 ForeColor = AppTheme.MutedText,
                 AutoEllipsis = true,
                 AutoSize = false,
-                Size = new Size(204, 40),
+                Size = DpiHelper.Sz(204, 40),
                 Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-                Location = new Point(18, sidebar.Height - 57)
+                Location = new Point(DpiHelper.S(18), sidebar.Height - DpiHelper.S(68))
             };
-            sidebar.Controls.Add(fileCaption);
+            sidebar.Controls.Add(languageCombo);
+            sidebar.Controls.Add(fileCaptionLabel);
             sidebar.Controls.Add(filePath);
             sidebar.Resize += delegate
             {
-                fileCaption.Top = sidebar.Height - 80;
-                filePath.Top = sidebar.Height - 57;
+                languageCombo.Top = sidebar.Height - DpiHelper.S(126);
+                fileCaptionLabel.Top = sidebar.Height - DpiHelper.S(92);
+                filePath.Top = sidebar.Height - DpiHelper.S(68);
             };
             var toolTip = new ToolTip();
             toolTip.SetToolTip(filePath, configurationPath);
@@ -185,7 +220,7 @@ namespace MouseMasterConfigurator
             {
                 Dock = DockStyle.Fill,
                 BackColor = AppTheme.Surface,
-                Padding = new Padding(30, 20, 30, 16)
+                Padding = DpiHelper.Pd(30, 20, 30, 16)
             };
             header.Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -195,21 +230,24 @@ namespace MouseMasterConfigurator
 
             pageTitle = new Label
             {
-                Text = "基础",
+                Name = "pageTitle",
+                Text = L10n.T("category.general.title"),
                 Font = AppTheme.Font(18f, FontStyle.Bold),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(30, 17),
-                Size = new Size(350, 34)
+                Location = DpiHelper.Pt(30, 17),
+                Size = DpiHelper.Sz(350, 34)
             };
             pageDescription = new Label
             {
-                Text = "激活、退出与全局行为",
+                Name = "pageDescription",
+                Text = L10n.T("category.general.description"),
                 Font = AppTheme.Font(9f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(31, 56),
-                Size = new Size(440, 22)
+                AutoEllipsis = true,
+                Location = DpiHelper.Pt(31, 56),
+                Size = DpiHelper.Sz(440, 22)
             };
             searchBox = new TextBox
             {
@@ -217,29 +255,31 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(10f, FontStyle.Regular),
                 ForeColor = AppTheme.Text,
                 BackColor = Color.White,
-                Location = new Point(30, 91),
-                Size = new Size(360, 30)
+                Location = DpiHelper.Pt(30, 91),
+                Size = DpiHelper.Sz(360, 30)
             };
-            TextBoxCue.Set(searchBox, "搜索操作或说明");
+            TextBoxCue.Set(searchBox, L10n.T("search.cue"));
             searchBox.TextChanged += delegate { RenderRows(); };
 
             focusTitle = new Label
             {
-                Text = "专注模式",
+                Name = "focusTitle",
+                Text = L10n.T("focus.title"),
                 Font = AppTheme.Font(10.5f, FontStyle.Bold),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Size = new Size(210, 24),
+                Size = DpiHelper.Sz(210, 24),
                 TextAlign = ContentAlignment.MiddleRight,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
             focusDescription = new Label
             {
-                Text = "激活后吞掉全部键盘事件，并停用对外键盘宏",
+                Name = "focusDescription",
+                Text = L10n.T("focus.off"),
                 Font = AppTheme.Font(8.3f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Size = new Size(310, 22),
+                Size = DpiHelper.Sz(700, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
@@ -264,13 +304,19 @@ namespace MouseMasterConfigurator
             header.Controls.Add(focusToggle);
             header.Resize += delegate
             {
-                focusToggle.Left = header.Width - 30 - focusToggle.Width;
-                focusToggle.Top = 23;
-                focusTitle.Left = focusToggle.Left - focusTitle.Width - 12;
-                focusTitle.Top = 16;
-                focusDescription.Left = focusToggle.Left - focusDescription.Width - 12;
-                focusDescription.Top = 51;
-                searchBox.Width = Math.Min(420, Math.Max(280, header.Width - 600));
+                focusToggle.Left = header.Width - DpiHelper.S(30) - focusToggle.Width;
+                focusToggle.Top = DpiHelper.S(23);
+                focusTitle.Left = focusToggle.Left - focusTitle.Width - DpiHelper.S(12);
+                focusTitle.Top = DpiHelper.S(16);
+                int descriptionWidth = Math.Min(
+                    DpiHelper.S(700),
+                    focusToggle.Left - DpiHelper.S(12) - DpiHelper.S(20));
+                focusDescription.Width = Math.Max(DpiHelper.S(200), descriptionWidth);
+                focusDescription.Left = focusToggle.Left - DpiHelper.S(12) - focusDescription.Width;
+                focusDescription.Top = DpiHelper.S(51);
+                searchBox.Width = Math.Min(
+                    DpiHelper.S(420),
+                    Math.Max(DpiHelper.S(280), header.Width - DpiHelper.S(600)));
             };
             return header;
         }
@@ -281,7 +327,7 @@ namespace MouseMasterConfigurator
             {
                 Dock = DockStyle.Fill,
                 BackColor = AppTheme.WarningSoft,
-                Padding = new Padding(30, 0, 30, 0),
+                Padding = DpiHelper.Pd(30, 0, 30, 0),
                 Visible = false
             };
             conflictLabel = new Label
@@ -296,8 +342,8 @@ namespace MouseMasterConfigurator
             {
                 Text = "×",
                 Dock = DockStyle.Right,
-                Width = 32,
-                Radius = 16,
+                Width = DpiHelper.S(32),
+                Radius = DpiHelper.S(16),
                 BorderThickness = 0,
                 FillColor = Color.Transparent,
                 HoverColor = Color.FromArgb(250, 232, 194),
@@ -320,7 +366,7 @@ namespace MouseMasterConfigurator
                 AutoScroll = true,
                 FlowDirection = FlowDirection.TopDown,
                 WrapContents = false,
-                Padding = new Padding(30, 14, 30, 22),
+                Padding = DpiHelper.Pd(30, 14, 30, 22),
                 Margin = new Padding(0)
             };
             panel.SizeChanged += delegate { ResizeRows(); };
@@ -333,7 +379,7 @@ namespace MouseMasterConfigurator
             {
                 Dock = DockStyle.Fill,
                 BackColor = AppTheme.Surface,
-                Padding = new Padding(30, 16, 30, 16)
+                Padding = DpiHelper.Pd(30, 16, 30, 16)
             };
             bottom.Paint += delegate(object sender, PaintEventArgs e)
             {
@@ -343,20 +389,20 @@ namespace MouseMasterConfigurator
 
             statusLabel = new Label
             {
-                Text = "正在读取配置…",
+                Text = L10n.T("status.loading"),
                 Font = AppTheme.Font(8.8f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(30, 24),
-                Height = 24,
+                Location = DpiHelper.Pt(30, 24),
+                Height = DpiHelper.S(24),
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top
             };
-            var restoreButton = new RoundedButton
+            restoreButton = new RoundedButton
             {
-                Text = "恢复默认",
-                Size = new Size(104, 40),
+                Text = L10n.T("button.restore"),
+                Size = DpiHelper.Sz(104, 40),
                 FillColor = Color.White,
                 HoverColor = AppTheme.DangerSoft,
                 PressedColor = Color.FromArgb(250, 220, 220),
@@ -365,10 +411,10 @@ namespace MouseMasterConfigurator
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
             restoreButton.Click += delegate { RestoreDefault(); };
-            var reloadButton = new RoundedButton
+            reloadButton = new RoundedButton
             {
-                Text = "重新读取",
-                Size = new Size(104, 40),
+                Text = L10n.T("button.reload"),
+                Size = DpiHelper.Sz(104, 40),
                 FillColor = Color.White,
                 HoverColor = Color.FromArgb(245, 247, 249),
                 PressedColor = Color.FromArgb(237, 240, 244),
@@ -379,8 +425,8 @@ namespace MouseMasterConfigurator
             reloadButton.Click += delegate { ReloadRequested(); };
             saveButton = new RoundedButton
             {
-                Text = "保存并应用",
-                Size = new Size(124, 40),
+                Text = L10n.T("button.save"),
+                Size = DpiHelper.Sz(124, 40),
                 FillColor = AppTheme.Accent,
                 HoverColor = AppTheme.AccentHover,
                 PressedColor = Color.FromArgb(30, 64, 175),
@@ -395,17 +441,125 @@ namespace MouseMasterConfigurator
             bottom.Controls.Add(restoreButton);
             bottom.Controls.Add(reloadButton);
             bottom.Controls.Add(saveButton);
-            bottom.Resize += delegate
-            {
-                saveButton.Left = bottom.Width - 30 - saveButton.Width;
-                saveButton.Top = 16;
-                reloadButton.Left = saveButton.Left - 10 - reloadButton.Width;
-                reloadButton.Top = 16;
-                restoreButton.Left = reloadButton.Left - 10 - restoreButton.Width;
-                restoreButton.Top = 16;
-                statusLabel.Width = Math.Max(200, restoreButton.Left - 48);
-            };
+            bottom.Resize += delegate { LayoutBottomBar(); };
+            FitBottomButtons();
             return bottom;
+        }
+
+        private void FitBottomButtons()
+        {
+            RoundedButton.FitWidthToText(restoreButton, 104);
+            RoundedButton.FitWidthToText(reloadButton, 104);
+            RoundedButton.FitWidthToText(saveButton, 124);
+            LayoutBottomBar();
+        }
+
+        private void LayoutBottomBar()
+        {
+            if (bottomBar == null || saveButton == null)
+                return;
+            saveButton.Left = bottomBar.Width - DpiHelper.S(30) - saveButton.Width;
+            saveButton.Top = DpiHelper.S(16);
+            reloadButton.Left = saveButton.Left - DpiHelper.S(10) - reloadButton.Width;
+            reloadButton.Top = DpiHelper.S(16);
+            restoreButton.Left = reloadButton.Left - DpiHelper.S(10) - restoreButton.Width;
+            restoreButton.Top = DpiHelper.S(16);
+            statusLabel.Width = Math.Max(DpiHelper.S(200), restoreButton.Left - DpiHelper.S(48));
+        }
+
+        private void OnLanguageChanged(object sender, EventArgs e)
+        {
+            if (suppressLanguageEvents || languageCombo == null)
+                return;
+            UiLanguage selected = languageCombo.SelectedIndex == 1
+                ? UiLanguage.English
+                : UiLanguage.Chinese;
+            if (selected == L10n.Language)
+                return;
+            L10n.Language = selected;
+            L10n.SavePreference();
+            ApplyLanguage();
+        }
+
+        /// <summary>Re-applies every user-visible string after a language switch.</summary>
+        private void ApplyLanguage()
+        {
+            Text = L10n.T("app.title");
+            if (subtitleLabel != null)
+                subtitleLabel.Text = L10n.T("sidebar.subtitle");
+            if (fileCaptionLabel != null)
+                fileCaptionLabel.Text = L10n.T("sidebar.file");
+            foreach (NavigationButton nav in navigationButtons)
+                nav.Text = BindingCatalog.FindCategory((string)nav.Tag).Title;
+            if (searchBox != null)
+                TextBoxCue.Set(searchBox, L10n.T("search.cue"));
+            if (focusTitle != null)
+                focusTitle.Text = L10n.T("focus.title");
+            UpdateFocusAppearance();
+            restoreButton.Text = L10n.T("button.restore");
+            reloadButton.Text = L10n.T("button.reload");
+            saveButton.Text = L10n.T("button.save");
+            FitBottomButtons();
+            if (state != null)
+            {
+                ShowStatus(
+                    dirty ? L10n.T("status.dirty") : L10n.T("status.ready"),
+                    dirty ? AppTheme.Warning : AppTheme.Success);
+            }
+            if (conflictCurrent != null && conflictPanel.Visible)
+                conflictLabel.Text = BuildConflictText(conflictCurrent, conflictChanges);
+            RenderRows();
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == DpiHelper.WmDpiChanged)
+            {
+                int newDpi = DpiHelper.DpiFromWParam(message.WParam);
+                if (newDpi != (int)Math.Round(DpiHelper.Factor * 96))
+                {
+                    DpiHelper.UpdateForDpi(newDpi);
+                    DpiHelper.ApplySuggestedWindowRect(this, message.LParam);
+                    RebuildForDpi();
+                }
+            }
+            base.WndProc(ref message);
+        }
+
+        /// <summary>
+        /// Recreates the whole control tree at the current DPI factor. The old
+        /// .NET 4.0-targeted WinForms runtime does not rescale PerMonitorV2
+        /// windows on its own, so moving to another monitor triggers a rebuild.
+        /// </summary>
+        private void RebuildForDpi()
+        {
+            SuspendLayout();
+            Controls.Clear();
+            navigationButtons.Clear();
+            MinimumSize = DpiHelper.Sz(980, 650);
+            InitializeLayout();
+            if (state != null)
+            {
+                suppressToggleEvents = true;
+                focusToggle.Checked = state.FocusModeEnabled;
+                suppressToggleEvents = false;
+            }
+            UpdateFocusAppearance();
+            ApplyLanguage();
+            if (statusMessage != null)
+            {
+                ShowStatus(
+                    statusMessage,
+                    statusColor == Color.Empty ? AppTheme.MutedText : statusColor);
+            }
+            if (conflictCurrent != null)
+            {
+                conflictLabel.Text = BuildConflictText(conflictCurrent, conflictChanges);
+                conflictPanel.Visible = true;
+                mainLayout.RowStyles[1].Height = DpiHelper.S(44);
+            }
+            saveButton.Enabled = state != null;
+            ResumeLayout(true);
         }
 
         private void OnCategoryClick(object sender, EventArgs e)
@@ -447,8 +601,8 @@ namespace MouseMasterConfigurator
                         return setting.Title.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
                                setting.Description.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0;
                     });
-                sectionTitle = "搜索结果";
-                sectionDescription = "匹配“" + query + "”的操作";
+                sectionTitle = L10n.T("search.title");
+                sectionDescription = L10n.F("search.description", query);
                 pageTitle.Text = sectionTitle;
                 pageDescription.Text = sectionDescription;
             }
@@ -470,7 +624,7 @@ namespace MouseMasterConfigurator
 
             var section = new Panel
             {
-                Height = 52,
+                Height = DpiHelper.S(52),
                 BackColor = AppTheme.Surface,
                 Margin = new Padding(0)
             };
@@ -480,17 +634,19 @@ namespace MouseMasterConfigurator
                 Font = AppTheme.Font(11.5f, FontStyle.Bold),
                 ForeColor = AppTheme.Text,
                 AutoSize = false,
-                Location = new Point(0, 8),
-                Height = 25
+                AutoEllipsis = true,
+                Location = new Point(0, DpiHelper.S(8)),
+                Height = DpiHelper.S(25)
             };
+            int itemCount = actions.Count() + numericSettings.Count();
             var countLabel = new Label
             {
-                Text = (actions.Count() + numericSettings.Count()) + " 项设置",
+                Text = L10n.F(itemCount == 1 ? "section.count.one" : "section.count.many", itemCount),
                 Font = AppTheme.Font(8.5f, FontStyle.Regular),
                 ForeColor = AppTheme.MutedText,
                 AutoSize = false,
-                Location = new Point(0, 32),
-                Height = 18
+                Location = new Point(0, DpiHelper.S(32)),
+                Height = DpiHelper.S(18)
             };
             section.Controls.Add(sectionLabel);
             section.Controls.Add(countLabel);
@@ -500,8 +656,8 @@ namespace MouseMasterConfigurator
             if (showAltTabToggle)
             {
                 var altTabToggle = new ToggleOptionRow(
-                    "启用 Alt-Tab 自动居中",
-                    "关闭后保留其他重映射，但不再监听窗口切换。")
+                    L10n.T("alttab.title"),
+                    L10n.T("alttab.description"))
                 {
                     Checked = state.AltTabCenteringEnabled
                 };
@@ -526,7 +682,7 @@ namespace MouseMasterConfigurator
                     state.SetNumericSetting(currentSetting.Id, row.Value);
                     SetDirty(true);
                     ShowStatus(
-                        "已更新“" + currentSetting.Title + "”，尚未保存。",
+                        L10n.F("status.updated", currentSetting.Title),
                         AppTheme.Warning);
                 };
                 rowsPanel.Controls.Add(row);
@@ -545,11 +701,11 @@ namespace MouseMasterConfigurator
             {
                 var empty = new Label
                 {
-                    Text = "没有找到匹配的操作。",
+                    Text = L10n.T("row.empty"),
                     Font = AppTheme.Font(10f, FontStyle.Regular),
                     ForeColor = AppTheme.MutedText,
                     TextAlign = ContentAlignment.MiddleCenter,
-                    Height = 120,
+                    Height = DpiHelper.S(120),
                     Margin = new Padding(0)
                 };
                 rowsPanel.Controls.Add(empty);
@@ -563,7 +719,9 @@ namespace MouseMasterConfigurator
         {
             if (rowsPanel == null)
                 return;
-            int width = Math.Max(520, rowsPanel.ClientSize.Width - rowsPanel.Padding.Horizontal - 20);
+            int width = Math.Max(
+                DpiHelper.S(520),
+                rowsPanel.ClientSize.Width - rowsPanel.Padding.Horizontal - DpiHelper.S(20));
             foreach (Control control in rowsPanel.Controls)
                 control.Width = width;
         }
@@ -599,47 +757,60 @@ namespace MouseMasterConfigurator
                 if (conflicts.Count > 0)
                     ShowConflicts(definition, conflicts);
                 else
-                    ShowStatus("已更新“" + definition.Title + "”，尚未保存。", AppTheme.Warning);
+                    ShowStatus(L10n.F("status.updated", definition.Title), AppTheme.Warning);
             }
             catch (Exception exception)
             {
                 MessageBox.Show(
                     this,
                     exception.Message,
-                    "无法设置快捷键",
+                    L10n.T("msg.noSet"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Warning);
             }
         }
 
-        private void ShowConflicts(ActionDefinition current, IEnumerable<ConflictChange> changes)
+        private void ShowConflicts(ActionDefinition current, IList<ConflictChange> changes)
+        {
+            conflictCurrent = current;
+            conflictChanges = changes;
+            string compact = BuildConflictText(current, changes);
+            conflictLabel.Text = compact;
+            conflictPanel.Visible = true;
+            mainLayout.RowStyles[1].Height = DpiHelper.S(44);
+            System.Media.SystemSounds.Exclamation.Play();
+            MessageBox.Show(
+                this,
+                compact,
+                L10n.T("msg.conflict"),
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Warning);
+            ShowStatus(L10n.T("status.conflict"), AppTheme.Warning);
+        }
+
+        private static string BuildConflictText(
+            ActionDefinition current,
+            IEnumerable<ConflictChange> changes)
         {
             var details = new List<string>();
             foreach (ConflictChange change in changes)
             {
                 string removed = string.Join(
-                    "、",
+                    L10n.T("conflict.joinChords"),
                     change.Removed.Select(delegate(KeyChord chord) { return chord.DisplayText(); }).ToArray());
-                details.Add("“" + change.Action.Title + "”中的 " + removed);
+                details.Add(L10n.F("conflict.detail", change.Action.Title, removed));
             }
-            string compact = "已保留“" + current.Title + "”的新设置，并清除冲突：" +
-                             string.Join("；", details.ToArray());
-            conflictLabel.Text = compact;
-            conflictPanel.Visible = true;
-            mainLayout.RowStyles[1].Height = 44f;
-            System.Media.SystemSounds.Exclamation.Play();
-            MessageBox.Show(
-                this,
-                compact,
-                "按键冲突已自动处理",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
-            ShowStatus("存在冲突，旧操作中的冲突按键已清除。", AppTheme.Warning);
+            return L10n.F(
+                "conflict.message",
+                current.Title,
+                string.Join(L10n.T("conflict.joinDetails"), details.ToArray()));
         }
 
         private void HideConflictBanner()
         {
             conflictPanel.Visible = false;
+            conflictCurrent = null;
+            conflictChanges = null;
             mainLayout.RowStyles[1].Height = 0f;
         }
 
@@ -648,7 +819,7 @@ namespace MouseMasterConfigurator
             try
             {
                 if (!File.Exists(configurationPath))
-                    throw new FileNotFoundException("找不到 mousemaster.properties。", configurationPath);
+                    throw new FileNotFoundException(L10n.T("error.noConfig"), configurationPath);
                 loadedSourceText = File.ReadAllText(configurationPath);
                 state = engine.LoadState(loadedSourceText);
                 dirty = false;
@@ -660,17 +831,17 @@ namespace MouseMasterConfigurator
                 RenderRows();
                 HideConflictBanner();
                 ShowStatus(
-                    showSuccess ? "已重新读取配置文件。" : "已连接配置文件，所有修改会在保存后热加载。",
+                    showSuccess ? L10n.T("status.reloaded") : L10n.T("status.ready"),
                     AppTheme.Success);
             }
             catch (Exception exception)
             {
                 saveButton.Enabled = false;
-                ShowStatus("无法读取配置文件：" + exception.Message, AppTheme.Danger);
+                ShowStatus(L10n.F("status.loadFail", exception.Message), AppTheme.Danger);
                 MessageBox.Show(
                     this,
                     exception.Message,
-                    "读取配置失败",
+                    L10n.T("msg.readFail"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
@@ -687,8 +858,8 @@ namespace MouseMasterConfigurator
                 {
                     DialogResult result = MessageBox.Show(
                         this,
-                        "配置文件在本程序之外发生了变化。是否把当前 GUI 设置合并到最新文件？",
-                        "检测到外部修改",
+                        L10n.T("msg.external.body"),
+                        L10n.T("msg.external"),
                         MessageBoxButtons.YesNo,
                         MessageBoxIcon.Question);
                     if (result != DialogResult.Yes)
@@ -706,15 +877,15 @@ namespace MouseMasterConfigurator
                 UpdateFocusAppearance();
                 RenderRows();
                 HideConflictBanner();
-                ShowStatus("已保存并应用；MouseMaster 会自动重新加载配置。", AppTheme.Success);
+                ShowStatus(L10n.T("status.saved"), AppTheme.Success);
             }
             catch (Exception exception)
             {
-                ShowStatus("保存失败：" + exception.Message, AppTheme.Danger);
+                ShowStatus(L10n.F("status.saveFail", exception.Message), AppTheme.Danger);
                 MessageBox.Show(
                     this,
                     exception.Message,
-                    "保存配置失败",
+                    L10n.T("msg.saveFail"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
@@ -726,8 +897,8 @@ namespace MouseMasterConfigurator
             {
                 DialogResult result = MessageBox.Show(
                     this,
-                    "重新读取会丢弃尚未保存的 GUI 修改。是否继续？",
-                    "放弃未保存修改",
+                    L10n.T("msg.discard.body"),
+                    L10n.T("msg.discard"),
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
                 if (result != DialogResult.Yes)
@@ -740,9 +911,8 @@ namespace MouseMasterConfigurator
         {
             DialogResult result = MessageBox.Show(
                 this,
-                "将立即把 mousemaster.properties 恢复为配置器内置的原始默认版本。\n\n" +
-                "当前文件会先保存为 mousemaster.properties.gui-backup。",
-                "恢复默认设置",
+                L10n.T("msg.restore.body"),
+                L10n.T("msg.restore"),
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning);
             if (result != DialogResult.Yes)
@@ -752,15 +922,15 @@ namespace MouseMasterConfigurator
             {
                 engine.RestoreDefault(configurationPath);
                 LoadConfiguration(false);
-                ShowStatus("已恢复默认设置；原配置保存在 .gui-backup 文件中。", AppTheme.Success);
+                ShowStatus(L10n.T("status.restored"), AppTheme.Success);
             }
             catch (Exception exception)
             {
-                ShowStatus("恢复失败：" + exception.Message, AppTheme.Danger);
+                ShowStatus(L10n.F("status.restoreFail", exception.Message), AppTheme.Danger);
                 MessageBox.Show(
                     this,
                     exception.Message,
-                    "恢复默认失败",
+                    L10n.T("msg.restoreFail"),
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
             }
@@ -770,11 +940,13 @@ namespace MouseMasterConfigurator
         {
             dirty = value;
             if (value)
-                ShowStatus("有尚未保存的修改。", AppTheme.Warning);
+                ShowStatus(L10n.T("status.dirty"), AppTheme.Warning);
         }
 
         private void ShowStatus(string message, Color color)
         {
+            statusMessage = message;
+            statusColor = color;
             if (statusLabel == null)
                 return;
             statusLabel.Text = message;
@@ -786,9 +958,7 @@ namespace MouseMasterConfigurator
             bool enabled = state != null && state.FocusModeEnabled;
             focusTitle.ForeColor = enabled ? AppTheme.Success : AppTheme.Text;
             focusDescription.ForeColor = enabled ? AppTheme.Success : AppTheme.MutedText;
-            focusDescription.Text = enabled
-                ? "已启用：普通及子模式会吸收全部键盘事件"
-                : "激活后吞掉全部键盘事件，并停用对外键盘宏";
+            focusDescription.Text = L10n.T(enabled ? "focus.on" : "focus.off");
         }
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
@@ -797,8 +967,8 @@ namespace MouseMasterConfigurator
                 return;
             DialogResult result = MessageBox.Show(
                 this,
-                "还有尚未保存的修改。确定关闭吗？",
-                "未保存修改",
+                L10n.T("msg.unsaved.body"),
+                L10n.T("msg.unsaved"),
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Question);
             if (result != DialogResult.Yes)
@@ -823,19 +993,24 @@ namespace MouseMasterConfigurator
             e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
             using (System.Drawing.Drawing2D.GraphicsPath path =
-                RoundedButton.RoundedRectangle(bounds, 7))
+                RoundedButton.RoundedRectangle(bounds, DpiHelper.S(7)))
             using (var background = new SolidBrush(AppTheme.Accent))
                 e.Graphics.FillPath(background, path);
 
-            using (var pen = new Pen(Color.White, 1.8f))
+            using (var pen = new Pen(Color.White, 1.8f * DpiHelper.Factor))
             {
                 int centerX = Width / 2;
                 int centerY = Height / 2;
-                e.Graphics.DrawEllipse(pen, centerX - 6, centerY - 6, 12, 12);
-                e.Graphics.DrawLine(pen, centerX, 7, centerX, 13);
-                e.Graphics.DrawLine(pen, centerX, Height - 7, centerX, Height - 13);
-                e.Graphics.DrawLine(pen, 7, centerY, 13, centerY);
-                e.Graphics.DrawLine(pen, Width - 7, centerY, Width - 13, centerY);
+                e.Graphics.DrawEllipse(
+                    pen,
+                    centerX - DpiHelper.S(6),
+                    centerY - DpiHelper.S(6),
+                    DpiHelper.S(12),
+                    DpiHelper.S(12));
+                e.Graphics.DrawLine(pen, centerX, DpiHelper.S(7), centerX, DpiHelper.S(13));
+                e.Graphics.DrawLine(pen, centerX, Height - DpiHelper.S(7), centerX, Height - DpiHelper.S(13));
+                e.Graphics.DrawLine(pen, DpiHelper.S(7), centerY, DpiHelper.S(13), centerY);
+                e.Graphics.DrawLine(pen, Width - DpiHelper.S(7), centerY, Width - DpiHelper.S(13), centerY);
             }
         }
     }

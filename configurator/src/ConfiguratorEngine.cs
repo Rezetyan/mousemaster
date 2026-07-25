@@ -142,23 +142,23 @@ namespace MouseMasterConfigurator
         private static void Validate(ConfiguratorState state)
         {
             if (state.GetBindings("activate").Count == 0)
-                throw new InvalidOperationException("至少需要保留一个激活快捷键。");
+                throw new InvalidOperationException(L10n.T("engine.activateRequired"));
 
             IList<KeyChord> window = state.GetBindings("windowmode");
             if (window.Any(delegate(KeyChord chord) { return !chord.HasModifiers; }))
-                throw new InvalidOperationException("活动窗口定位模式必须包含至少一个修饰键。");
+                throw new InvalidOperationException(L10n.T("engine.windowModifier"));
 
             if (state.AltTabCenteringEnabled)
             {
                 IList<KeyChord> altTab = state.GetBindings("alttab");
                 if (altTab.Count == 0 || altTab.Any(delegate(KeyChord chord) { return !chord.HasModifiers; }))
-                    throw new InvalidOperationException("Alt-Tab 自动居中需要一个包含修饰键的快捷键。");
+                    throw new InvalidOperationException(L10n.T("engine.altTabModifier"));
             }
 
-            ValidateRange(state.MouseMaxVelocity, 1, 100000, "鼠标最高速度");
-            ValidateRange(state.MouseAcceleration, 0, 100000, "鼠标加速度");
-            ValidateRange(state.WheelMaxVelocity, 1, 100000, "滚轮最高速度");
-            ValidateRange(state.WheelAcceleration, 0, 100000, "滚轮加速度");
+            ValidateRange(state.MouseMaxVelocity, 1, 100000, L10n.T("num.mouse-max-velocity.title"));
+            ValidateRange(state.MouseAcceleration, 0, 100000, L10n.T("num.mouse-acceleration.title"));
+            ValidateRange(state.WheelMaxVelocity, 1, 100000, L10n.T("num.wheel-max-velocity.title"));
+            ValidateRange(state.WheelAcceleration, 0, 100000, L10n.T("num.wheel-acceleration.title"));
         }
 
         private static void ValidateRange(int value, int minimum, int maximum, string title)
@@ -166,7 +166,7 @@ namespace MouseMasterConfigurator
             if (value < minimum || value > maximum)
             {
                 throw new InvalidOperationException(
-                    title + "必须在 " + minimum + " 到 " + maximum + " 之间。");
+                    L10n.F("engine.range", title, minimum, maximum));
             }
         }
 

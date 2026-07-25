@@ -204,16 +204,22 @@ namespace MouseMasterConfigurator
 
     internal sealed class CategoryDefinition
     {
-        public CategoryDefinition(string id, string title, string description)
+        public CategoryDefinition(string id)
         {
             Id = id;
-            Title = title;
-            Description = description;
         }
 
         public string Id { get; private set; }
-        public string Title { get; private set; }
-        public string Description { get; private set; }
+
+        public string Title
+        {
+            get { return L10n.T("category." + Id + ".title"); }
+        }
+
+        public string Description
+        {
+            get { return L10n.T("category." + Id + ".description"); }
+        }
     }
 
     internal sealed class ActionDefinition
@@ -221,8 +227,6 @@ namespace MouseMasterConfigurator
         public ActionDefinition(
             string id,
             string categoryId,
-            string title,
-            string description,
             string defaultBindings,
             string aliasName,
             bool allowModifiers,
@@ -232,8 +236,6 @@ namespace MouseMasterConfigurator
         {
             Id = id;
             CategoryId = categoryId;
-            Title = title;
-            Description = description;
             DefaultBindings = defaultBindings;
             AliasName = aliasName;
             AllowModifiers = allowModifiers;
@@ -244,14 +246,22 @@ namespace MouseMasterConfigurator
 
         public string Id { get; private set; }
         public string CategoryId { get; private set; }
-        public string Title { get; private set; }
-        public string Description { get; private set; }
         public string DefaultBindings { get; private set; }
         public string AliasName { get; private set; }
         public bool AllowModifiers { get; private set; }
         public bool AllowMultiple { get; private set; }
         public bool CanClear { get; private set; }
         public string[] ConflictScopes { get; private set; }
+
+        public string Title
+        {
+            get { return L10n.T("action." + Id + ".title"); }
+        }
+
+        public string Description
+        {
+            get { return L10n.T("action." + Id + ".description"); }
+        }
     }
 
     internal sealed class NumericSettingDefinition
@@ -259,8 +269,6 @@ namespace MouseMasterConfigurator
         public NumericSettingDefinition(
             string id,
             string categoryId,
-            string title,
-            string description,
             string unit,
             int minimum,
             int maximum,
@@ -268,8 +276,6 @@ namespace MouseMasterConfigurator
         {
             Id = id;
             CategoryId = categoryId;
-            Title = title;
-            Description = description;
             Unit = unit;
             Minimum = minimum;
             Maximum = maximum;
@@ -278,12 +284,20 @@ namespace MouseMasterConfigurator
 
         public string Id { get; private set; }
         public string CategoryId { get; private set; }
-        public string Title { get; private set; }
-        public string Description { get; private set; }
         public string Unit { get; private set; }
         public int Minimum { get; private set; }
         public int Maximum { get; private set; }
         public int Increment { get; private set; }
+
+        public string Title
+        {
+            get { return L10n.T("num." + Id + ".title"); }
+        }
+
+        public string Description
+        {
+            get { return L10n.T("num." + Id + ".description"); }
+        }
     }
 
     internal sealed class ConfiguratorState
@@ -413,9 +427,9 @@ namespace MouseMasterConfigurator
             if (!current.AllowMultiple && normalized.Count > 1)
                 normalized = normalized.Take(1).ToList();
             if (!current.AllowModifiers && normalized.Any(delegate(KeyChord chord) { return chord.HasModifiers; }))
-                throw new InvalidOperationException(current.Title + " 仅支持单键，不支持组合修饰键。");
+                throw new InvalidOperationException(L10n.F("engine.singleOnly", current.Title));
             if (!current.CanClear && normalized.Count == 0)
-                throw new InvalidOperationException(current.Title + " 是必需操作，不能清空。");
+                throw new InvalidOperationException(L10n.F("engine.required", current.Title));
 
             state.SetBindings(current.Id, normalized);
             var changes = new List<ConflictChange>();

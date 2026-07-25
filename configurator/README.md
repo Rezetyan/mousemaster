@@ -2,7 +2,8 @@
 
 这是 `Rezetyan/mousemaster` fork 提供的社区 GUI，不是上游 MouseMaster 的官方组件。
 配置器面向 MouseMaster v89 properties，使用 .NET Framework WinForms 编写，不依赖
-第三方 NuGet 包；当前界面语言为简体中文。
+第三方 NuGet 包。界面支持简体中文和 English，默认跟随系统语言，可在侧栏底部随时切换；
+选择结果保存在 `HKCU\Software\MouseMasterConfigurator`。
 
 本目录包含完整源码、构建脚本和回归测试。编译产生的 EXE、PDB、日志和测试运行时不会
 提交到 Git。
@@ -36,7 +37,9 @@ configurator/
     BindingCatalog.cs
     ConfigDocument.cs
     ConfiguratorEngine.cs
+    DpiHelper.cs
     KeyCaptureDialog.cs
+    Localization.cs
     MainForm.cs
     Models.cs
     Program.cs
@@ -54,6 +57,8 @@ configurator/
 | `Models.cs` | 快捷键模型、数值设置、状态模型与冲突解析 |
 | `ConfigDocument.cs` | 保留式 properties 编辑、元数据、原子写入和嵌入默认值 |
 | `ConfiguratorEngine.cs` | 把 GUI 状态转换为实际 MouseMaster 属性与逐模式专注兜底规则 |
+| `DpiHelper.cs` | 96 DPI 设计尺寸到当前显示器 DPI 的像素换算 |
+| `Localization.cs` | 中英文案字典、当前语言、注册表语言偏好 |
 | `KeyCaptureDialog.cs` | Windows 按键捕获和 v89 键名转换 |
 | `MainForm.cs` | 主界面、按键与数值输入、保存、重新读取、冲突提示和恢复流程 |
 | `SelfTests.cs` | 无测试框架依赖的内置回归测试 |
@@ -68,8 +73,10 @@ configurator/
 - 仓库中存在 `configuration/neo-mousekeys-ijkl.properties`，构建时将其嵌入为恢复默认值。
 - 仅运行端到端测试时，需要在仓库根目录放置 MouseMaster v89 `mousemaster.exe`。
 
-`app.manifest` 使用 `asInvoker`，配置器不会主动请求管理员权限，并声明 Per-Monitor DPI
-感知。
+`app.manifest` 使用 `asInvoker`，配置器不会主动请求管理员权限，并声明 Per-Monitor
+V2 DPI 感知。所有界面像素尺寸按 96 DPI 设计，经 `DpiHelper` 换算到当前显示器 DPI，
+字体以磅为单位随 DPI 自动放大，因此在 125% / 150% 等缩放下文字不会被裁剪；窗口移到
+不同 DPI 的显示器时会按新 DPI 重建界面。
 
 ## 构建
 
@@ -143,11 +150,13 @@ WinForms 可执行文件提供无界面的自检入口：
 - 元数据回读、属性唯一性和非空检查。
 - 原子恢复、默认内容一致性及 `.gui-backup` 内容。
 - 标题与说明间距、专注说明与开关间距、开关不透明绘制，以及四个数值框的界面布局。
+- 中英文界面即时切换、切换后标题与导航文案，以及两种语言下所有固定尺寸标签的
+  文字适配检查（防止高 DPI 或长文案裁剪）。
 
 成功时日志最后一行形如：
 
 ```text
-PASS: 107 assertions
+PASS: 299 assertions
 ```
 
 ## v89 专注模式集成测试
