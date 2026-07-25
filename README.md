@@ -63,6 +63,16 @@ mousemaster lets you control your mouse from the keyboard and remap your keys.
    configuration. If you have ideas for a better configuration that
    you would like to share, I'd love to hear from you.
 
+### Optional Windows GUI configurator
+
+This fork includes a community-maintained WinForms configurator for MouseMaster v89. It can edit
+37 keyboard and mouse actions, mouse and wheel motion values, focus-mode input swallowing, and
+Alt-Tab centering while preserving properties and comments it does not manage.
+
+The UI is currently available in Simplified Chinese. Build and usage instructions are in
+[`configurator/README.md`](configurator/README.md). The configurator is an addition maintained by
+this fork and is not part of the upstream MouseMaster release.
+
 ## Usage
 
 ### Default Configuration (neo-mousekeys-ijkl)
