@@ -58,6 +58,24 @@ namespace MouseMasterConfigurator
         private static readonly HashSet<string> FocusKeySet =
             new HashSet<string>(FocusKeys, StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>
+        /// Actions whose bindings never produce a combo in normal-mode
+        /// (hint selection key lists and hint-mode internals). Their chords
+        /// must not contribute modifier exclusions to normal-mode combos.
+        /// </summary>
+        private static readonly HashSet<string> NonNormalModeActions =
+            new HashSet<string>(StringComparer.Ordinal)
+            {
+                "hint1keys",
+                "hint2keys",
+                "extendedhint1keys",
+                "extendedhint2keys",
+                "screenhintkeys",
+                "hint2modifier",
+                "cancel",
+                "hintback"
+            };
+
         public ConfiguratorState LoadState(string text)
         {
             ConfigDocument document = ConfigDocument.Parse(text);
@@ -374,17 +392,18 @@ namespace MouseMasterConfigurator
 
         private static void UpdateActivationAndExit(ConfigDocument document, ConfiguratorState state)
         {
-            string activation = BuildActivation(state.GetBindings("activate"));
+            List<KeyChord> pool = NormalModeChordPool(state);
+            string activation = BuildActivation(state.GetBindings("activate"), pool);
             SetOrDisable(document, "idle-mode.to.normal-mode", activation);
 
             var exitBranches = new List<string>();
-            AddBranches(exitBranches, BuildPress(state.GetBindings("exit"), true));
+            AddBranches(exitBranches, BuildPressWithPoolExclusions(state.GetBindings("exit"), pool, true));
             AddBranches(exitBranches, BuildRelease(state.GetBindings("clickdisable")));
             AddBranches(exitBranches, activation);
-            AddBranches(exitBranches, BuildPress(state.GetBindings("passthroughexit"), false));
+            AddBranches(exitBranches, BuildPressWithPoolExclusions(state.GetBindings("passthroughexit"), pool, false));
             SetOrDisable(document, "normal-mode.to.idle-mode", JoinBranches(exitBranches));
 
-            string exit = BuildPress(state.GetBindings("exit"), true);
+            string exit = BuildPressWithPoolExclusions(state.GetBindings("exit"), pool, true);
             SetOrDisable(document, "grid-mode.to.idle-mode", exit);
             SetOrDisable(document, "hint2-mode.to.idle-mode", exit);
             SetOrDisable(document, "screen-selection-mode.to.idle-mode", exit);
@@ -426,22 +445,24 @@ namespace MouseMasterConfigurator
 
         private static void UpdateWheel(ConfigDocument document, ConfiguratorState state)
         {
-            UpdateWheelDirection(document, state, "up", "wheelup");
-            UpdateWheelDirection(document, state, "down", "wheeldown");
-            UpdateWheelDirection(document, state, "left", "wheelleft");
-            UpdateWheelDirection(document, state, "right", "wheelright");
+            List<KeyChord> pool = NormalModeChordPool(state);
+            UpdateWheelDirection(document, state, pool, "up", "wheelup");
+            UpdateWheelDirection(document, state, pool, "down", "wheeldown");
+            UpdateWheelDirection(document, state, pool, "left", "wheelleft");
+            UpdateWheelDirection(document, state, pool, "right", "wheelright");
         }
 
         private static void UpdateWheelDirection(
             ConfigDocument document,
             ConfiguratorState state,
+            List<KeyChord> pool,
             string direction,
             string actionId)
         {
             SetOrDisable(
                 document,
                 "normal-mode.start-wheel." + direction,
-                BuildPress(state.GetBindings(actionId), true));
+                BuildPressWithPoolExclusions(state.GetBindings(actionId), pool, true));
             SetOrDisable(
                 document,
                 "normal-mode.stop-wheel." + direction,
@@ -487,9 +508,10 @@ namespace MouseMasterConfigurator
 
         private static void UpdateModes(ConfigDocument document, ConfiguratorState state)
         {
-            string gridEntry = BuildPressWithExclusions(
+            List<KeyChord> pool = NormalModeChordPool(state);
+            string gridEntry = BuildPressWithPoolExclusions(
                 state.GetBindings("gridmode"),
-                state.GetBindings("windowmode"),
+                pool,
                 true);
             SetOrDisable(document, "normal-mode.to.grid-mode", gridEntry);
 
@@ -498,7 +520,10 @@ namespace MouseMasterConfigurator
             AddBranches(gridExit, BuildPress(state.GetBindings("cancel"), true));
             SetOrDisable(document, "grid-mode.to.normal-mode", JoinBranches(gridExit));
 
-            string windowEntry = BuildPress(state.GetBindings("windowmode"), true);
+            string windowEntry = BuildPressWithPoolExclusions(
+                state.GetBindings("windowmode"),
+                pool,
+                true);
             SetOrDisable(document, "normal-mode.to.window-mode", windowEntry);
             List<string> windowModifiers = state.GetBindings("windowmode")
                 .SelectMany(delegate(KeyChord chord) { return chord.Modifiers; })
@@ -520,19 +545,19 @@ namespace MouseMasterConfigurator
                 "window-mode.move-to-grid-center",
                 BuildPress(windowCenters, true));
 
-            string hintEntry = BuildPressWithExclusions(
+            string hintEntry = BuildPressWithPoolExclusions(
                 state.GetBindings("hintmode"),
-                state.GetBindings("uihintmode"),
+                pool,
                 true);
             SetOrDisable(document, "normal-mode.to.hint1-mode", hintEntry);
             SetOrDisable(
                 document,
                 "normal-mode.to.ui-hint-mode",
-                BuildPress(state.GetBindings("uihintmode"), true));
+                BuildPressWithPoolExclusions(state.GetBindings("uihintmode"), pool, true));
             SetOrDisable(
                 document,
                 "normal-mode.to.screen-selection-mode",
-                BuildPress(state.GetBindings("screenselection"), true));
+                BuildPressWithPoolExclusions(state.GetBindings("screenselection"), pool, true));
 
             var hint1Exit = new List<string>();
             AddBranches(hint1Exit, BuildPress(state.GetBindings("cancel"), true));
@@ -583,7 +608,8 @@ namespace MouseMasterConfigurator
 
         private static void UpdateAutomation(ConfigDocument document, ConfiguratorState state)
         {
-            string navigateBack = BuildPress(state.GetBindings("navigateback"), true);
+            List<KeyChord> pool = NormalModeChordPool(state);
+            string navigateBack = BuildPressWithPoolExclusions(state.GetBindings("navigateback"), pool, true);
             SetOrDisable(
                 document,
                 "normal-mode.macro.navigateback",
@@ -591,7 +617,7 @@ namespace MouseMasterConfigurator
                     ? null
                     : navigateBack + " -> +leftalt +leftarrow -leftarrow -leftalt");
 
-            string navigateForward = BuildPress(state.GetBindings("navigateforward"), true);
+            string navigateForward = BuildPressWithPoolExclusions(state.GetBindings("navigateforward"), pool, true);
             SetOrDisable(
                 document,
                 "normal-mode.macro.navigateforward",
@@ -599,7 +625,7 @@ namespace MouseMasterConfigurator
                     ? null
                     : navigateForward + " -> +leftalt +rightarrow -rightarrow -leftalt");
 
-            string altTab = BuildPress(state.GetBindings("alttab"), false);
+            string altTab = BuildPressWithPoolExclusions(state.GetBindings("alttab"), pool, false);
             SetOrDisable(document, "idle-mode.to.begin-alt-tab-mode", altTab);
             SetOrDisable(document, "normal-mode.to.begin-alt-tab-mode", altTab);
 
@@ -926,14 +952,14 @@ namespace MouseMasterConfigurator
             document.AppendMetadata(metadata);
         }
 
-        private static string BuildActivation(IEnumerable<KeyChord> chords)
+        private static string BuildActivation(IEnumerable<KeyChord> chords, List<KeyChord> pool)
         {
             var branches = new List<string>();
             foreach (KeyChord chord in chords.Distinct())
             {
                 if (!chord.HasModifiers)
                 {
-                    branches.Add("+" + chord.Key);
+                    branches.Add(BuildPressChord(chord, true, PoolExcludedModifiers(chord, pool)));
                     continue;
                 }
 
@@ -954,30 +980,65 @@ namespace MouseMasterConfigurator
                 delegate(KeyChord chord) { return BuildPressChord(chord, eat, new string[0]); }));
         }
 
-        private static string BuildPressWithExclusions(
+        /// <summary>
+        /// Chords of every action that produces a combo in normal-mode. A
+        /// modifier-free chord (plain +key) matches even while modifiers are
+        /// held, so it must explicitly exclude the modifiers of any sibling
+        /// chord bound to the same main key (^{leftctrl} +f); otherwise both
+        /// combos fire and the one later in the file wins.
+        /// </summary>
+        private static List<KeyChord> NormalModeChordPool(ConfiguratorState state)
+        {
+            var pool = new List<KeyChord>();
+            foreach (ActionDefinition action in BindingCatalog.Actions)
+            {
+                if (NonNormalModeActions.Contains(action.Id))
+                    continue;
+                pool.AddRange(state.GetBindings(action.Id));
+            }
+            return pool;
+        }
+
+        private static List<string> PoolExcludedModifiers(
+            KeyChord chord,
+            List<KeyChord> pool)
+        {
+            return pool
+                .Where(delegate(KeyChord other)
+                {
+                    return string.Equals(other.Key, chord.Key, StringComparison.OrdinalIgnoreCase);
+                })
+                .SelectMany(delegate(KeyChord other) { return other.Modifiers; })
+                .Where(delegate(string modifier)
+                {
+                    return !chord.Modifiers.Contains(modifier, StringComparer.OrdinalIgnoreCase);
+                })
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Builds press branches for chords that share normal-mode with other
+        /// bindings. Modifier-free chords gain ^{...} exclusions for the
+        /// modifiers of same-key siblings. Chords with modifiers are already
+        /// protected by the strict _{...} semantics (an extra held key breaks
+        /// the pressed precondition), so they are emitted unchanged.
+        /// </summary>
+        private static string BuildPressWithPoolExclusions(
             IEnumerable<KeyChord> chords,
-            IEnumerable<KeyChord> exclusiveChords,
+            List<KeyChord> pool,
             bool eat)
         {
-            var branches = new List<string>();
-            List<KeyChord> exclusive = exclusiveChords.ToList();
-            foreach (KeyChord chord in chords.Distinct())
-            {
-                List<string> excludedModifiers = exclusive
-                    .Where(delegate(KeyChord other)
-                    {
-                        return string.Equals(other.Key, chord.Key, StringComparison.OrdinalIgnoreCase);
-                    })
-                    .SelectMany(delegate(KeyChord other) { return other.Modifiers; })
-                    .Where(delegate(string modifier)
-                    {
-                        return !chord.Modifiers.Contains(modifier, StringComparer.OrdinalIgnoreCase);
-                    })
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                branches.Add(BuildPressChord(chord, eat, excludedModifiers));
-            }
-            return JoinBranches(branches);
+            return JoinBranches(chords.Distinct().Select(
+                delegate(KeyChord chord)
+                {
+                    return BuildPressChord(
+                        chord,
+                        eat,
+                        chord.HasModifiers
+                            ? (IEnumerable<string>) new string[0]
+                            : PoolExcludedModifiers(chord, pool));
+                }));
         }
 
         private static string BuildPressChord(

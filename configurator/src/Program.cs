@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyDescription("GUI configurator for MouseMaster")]
 [assembly: System.Reflection.AssemblyCompany("Rezetyan")]
 [assembly: System.Reflection.AssemblyProduct("MouseMaster Configurator")]
-[assembly: System.Reflection.AssemblyVersion("2.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("2.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("2.1.0.0")]
 
 namespace MouseMasterConfigurator
 {

@@ -154,6 +154,23 @@ namespace MouseMasterConfigurator
                 !numpadOutput.Contains("key-alias.navigateback.us-qwerty=numpad0"),
                 "numpad bindings use a layout-independent alias");
 
+            ConfiguratorState swappedHints = ConfiguratorState.CreateDefaults();
+            swappedHints.FocusModeEnabled = true;
+            Edit(swappedHints, "hintmode", "leftctrl+f");
+            Edit(swappedHints, "uihintmode", "f");
+            string swappedOutput = engine.Apply(defaultText, swappedHints);
+            Assert(swappedOutput.Contains("normal-mode.to.hint1-mode=_{leftctrl} +f"),
+                "Ctrl+F screen-hint entry keeps its pressed-modifier precondition");
+            Assert(swappedOutput.Contains("normal-mode.to.ui-hint-mode=^{leftctrl} +f"),
+                "plain F UI-hint entry excludes the screen-hint modifier");
+            Assert(!swappedOutput.Contains("normal-mode.to.ui-hint-mode=+f"),
+                "plain F UI-hint entry no longer fires for Ctrl+F");
+            string swappedFocusKeys = ConfigDocument.Parse(swappedOutput)
+                .GetPropertyValue("key-alias.mmcfgfocusnormalkey");
+            Assert(
+                !ContainsKey(swappedFocusKeys, "leftctrl") && ContainsKey(swappedFocusKeys, "f"),
+                "focus fallback spares the hint modifier but still swallows plain F");
+
             ConfiguratorState altTabOffState = ConfiguratorState.CreateDefaults();
             altTabOffState.AltTabCenteringEnabled = false;
             string altTabOff = engine.Apply(defaultText, altTabOffState);
@@ -192,14 +209,20 @@ namespace MouseMasterConfigurator
             Assert(output.Contains("key-alias.enablekey.us-qwerty=m"), "activation key is M only");
             Assert(output.Contains("idle-mode.to.normal-mode=+leftctrl +m | _{leftctrl} +m"),
                 "activation combo has no redundant alternative");
-            Assert(output.Contains("normal-mode.start-wheel.up=+u"), "vertical wheel up is U");
-            Assert(output.Contains("normal-mode.start-wheel.down=+o"), "vertical wheel down is O");
+            Assert(output.Contains("normal-mode.start-wheel.up=^{leftshift} +u"),
+                "vertical wheel up yields to the Shift+U horizontal binding");
+            Assert(output.Contains("normal-mode.start-wheel.down=^{leftshift} +o"),
+                "vertical wheel down yields to the Shift+O horizontal binding");
             Assert(output.Contains("normal-mode.start-wheel.left=_{leftshift} +u"),
                 "horizontal wheel left is Shift+U");
             Assert(output.Contains("normal-mode.stop-wheel.left=-u | _{u} -leftshift"),
                 "horizontal wheel stops when either key is released");
             Assert(output.Contains("normal-mode.start-wheel.right=_{leftshift} +o"),
                 "horizontal wheel right is Shift+O");
+            Assert(output.Contains("normal-mode.to.hint1-mode=^{leftctrl leftalt} +f"),
+                "plain F screen hints yield to Ctrl+F pass-through and Alt+F UI hints");
+            Assert(output.Contains("normal-mode.to.ui-hint-mode=_{leftalt} +f"),
+                "modified UI hint entry keeps its pressed-modifier precondition");
             Assert(
                 output.Contains(
                     "normal-mode.mouse.max-velocity=4321 | _{slow} ^{superslow} -> 350 | _{fast} -> 4500 | _{superslow} -> 75"),
