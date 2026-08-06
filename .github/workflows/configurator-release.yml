@@ -26,6 +26,14 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
 
+      - name: Validate complete release notes
+        shell: pwsh
+        run: |
+          & ./.github/scripts/validate-release-notes.ps1 `
+            -ReleaseTag $env:RELEASE_TAG `
+            -NotesDirectory 'configurator/release-notes' `
+            -TagPattern '^configurator-v[0-9]+\.[0-9]+\.[0-9]+$'
+
       - name: Build and test configurator
         shell: pwsh
         run: |
@@ -88,7 +96,7 @@ jobs:
               --verify-tag `
               --draft `
               --title $title `
-              --generate-notes
+              --notes-file $env:RELEASE_NOTES_PATH
           }
 
           $assets = Get-ChildItem $env:RELEASE_DIRECTORY -File |
@@ -103,5 +111,6 @@ jobs:
           gh release edit $env:RELEASE_TAG `
             --repo $env:GITHUB_REPOSITORY `
             --title $title `
+            --notes-file $env:RELEASE_NOTES_PATH `
             --draft=false `
             --latest
