@@ -58,10 +58,10 @@ namespace MouseMasterConfigurator
                 "key chords expose readable text to accessibility clients");
             Assert(
                 KeyCaptureMap.ToMouseMasterKey(Keys.Delete) == "del",
-                "Delete uses the MouseMaster v89 key name");
+                "Delete uses the MouseMaster v91 key name");
             Assert(
                 KeyCaptureMap.ToMouseMasterKey(Keys.Apps) == "menu",
-                "the application menu key uses the MouseMaster v89 key name");
+                "the application menu key uses the MouseMaster v91 key name");
             Assert(
                 KeyCaptureMap.ToMouseMasterKey(Keys.Oemplus) == "=",
                 "the unshifted equals key uses its layout character");
@@ -82,6 +82,7 @@ namespace MouseMasterConfigurator
                 KeyCaptureMap.ToMouseMasterKey(Keys.F24) == null,
                 "F24 is reserved for cleared bindings");
             VerifyVisualLayout(defaultText);
+            VerifyAdvancedPage(defaultText);
 
             ConfiguratorState state = ConfiguratorState.CreateDefaults();
             var conflicts = new List<ConflictChange>();
@@ -133,6 +134,188 @@ namespace MouseMasterConfigurator
                 importedMotion.WheelMaxVelocity == 4567 &&
                 importedMotion.WheelAcceleration == 678,
                 "motion settings import the default branch from existing properties");
+
+            ConfiguratorState importedV91 = engine.LoadState(defaultText);
+            string importedV91Output = engine.Apply(defaultText, importedV91);
+            Assert(
+                importedV91Output.Contains("hint2-mode.hint.grid-cell-sizing=fit") &&
+                importedV91Output.Contains("ui-hint-mode.hint.grid-area=active-window"),
+                "v91 configuration loads and saves without dropping advanced properties");
+
+            ConfiguratorState v91State = engine.LoadState(defaultText);
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.grid-area", "active-screen");
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.grid-area-center", "mouse");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.grid-area-width-percent",
+                "0.5");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.grid-area-height-percent",
+                "0.75");
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.grid-cell-sizing", "fit");
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.grid-max-row-count", "4");
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.grid-max-column-count", "8");
+            v91State.Advanced.SetProperty("recursive-hint1-mode.hint.label-override", "a b c");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.font-vertical-alignment",
+                "baseline");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.decoration-closed",
+                "true");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.subdecoration-box-color",
+                "#112233");
+            v91State.Advanced.SetProperty(
+                "recursive-hint1-mode.hint.subsubdecoration-font-size",
+                "18");
+            v91State.Advanced.SetProperty("ui-hint-mode.hint.grid-area", "all-screens");
+            v91State.Advanced.SetProperty(
+                "zoom-mode.zoom.area-size-source",
+                "percent");
+            v91State.Advanced.SetProperty("zoom-mode.zoom.area-width-percent", "0.5");
+            v91State.Advanced.SetProperty("zoom-mode.zoom.area-height-percent", "0.5");
+            v91State.Advanced.SetProperty("zoom-mode.zoom.percent", "1");
+            v91State.Advanced.SetProperty("zoom-mode.zoom.animation-easing", "smootherstep");
+            v91State.Advanced.SetProperty("zoom-mode.zoom.animation-duration-millis", "300");
+            v91State.Advanced.SetProperty(
+                "_recursive-hint-mode.zoom.area-size-source",
+                "last-selected-hint-cell");
+            v91State.Advanced.SetProperty("normal-mode.indicator.render-as-cursor", "true");
+            v91State.Advanced.SetProperty("variable.gui_test", "true");
+            v91State.Advanced.SetProperty(
+                "virtual-keys",
+                ConfigDocument.Parse(defaultText).GetPropertyValue("virtual-keys") +
+                " gui-test-key");
+            v91State.Advanced.SetProperty(
+                "_recursive-hint-mode.set-variable.gui_test",
+                "_{!gui_test} +g");
+            v91State.Advanced.SetProperty("_recursive-hint-mode.reset-variables", "+r");
+            string v91Output = engine.Apply(defaultText, v91State);
+            Assert(
+                v91Output.Contains("recursive-hint1-mode.hint.grid-area-width-percent=0.5") &&
+                v91Output.Contains("recursive-hint1-mode.hint.decoration-closed=true") &&
+                v91Output.Contains("recursive-hint1-mode.hint.subdecoration-box-color=#112233") &&
+                v91Output.Contains("recursive-hint1-mode.hint.subsubdecoration-font-size=18"),
+                "recursive Hint and all three Decoration levels are editable");
+            Assert(
+                v91Output.Contains("ui-hint-mode.hint.grid-area=all-screens") &&
+                v91Output.Contains("zoom-mode.zoom.area-size-source=percent") &&
+                v91Output.Contains("zoom-mode.zoom.area-width-percent=0.5") &&
+                v91Output.Contains("zoom-mode.zoom.animation-easing=smootherstep") &&
+                v91Output.Contains("normal-mode.indicator.render-as-cursor=true"),
+                "UI Hint scope, selected-cell Zoom and cursor Indicator are editable");
+            Assert(
+                v91Output.Contains("variable.gui_test=true") &&
+                v91Output.Contains("gui-test-key") &&
+                v91Output.Contains("_recursive-hint-mode.set-variable.gui_test=_{!gui_test} +g") &&
+                v91Output.Contains("_recursive-hint-mode.reset-variables=+r"),
+                "variables, virtual keys and complex v91 expressions round-trip");
+
+            string v91RoundTrip = engine.Apply(v91Output, engine.LoadState(v91Output));
+            Assert(
+                v91RoundTrip.Contains("recursive-hint1-mode.hint.subdecoration-box-color=#112233") &&
+                v91RoundTrip.Contains("variable.gui_test=true"),
+                "v91 values survive a second load and save");
+
+            string unknownSource = defaultText +
+                "# user-owned v91 note" + Environment.NewLine +
+                "_recursive-hint-mode.hint.experimental-v91=keep-this-value" + Environment.NewLine +
+                "_future-mode.hint.grid-cell-sizing=future-v91" +
+                Environment.NewLine;
+            ConfiguratorState unknownState = engine.LoadState(unknownSource);
+            string unknownOutput = engine.Apply(unknownSource, unknownState);
+            Assert(
+                unknownOutput.Contains("# user-owned v91 note") &&
+                unknownOutput.Contains("_recursive-hint-mode.hint.experimental-v91=keep-this-value") &&
+                unknownOutput.Contains("_future-mode.hint.grid-cell-sizing=future-v91"),
+                "unknown v91 properties and ordinary comments are preserved");
+            unknownState.Advanced.SetProperty(
+                "_recursive-hint-mode.hint.experimental-v91",
+                "changed-value");
+            Assert(
+                engine.Apply(unknownOutput, unknownState).Contains(
+                    "_recursive-hint-mode.hint.experimental-v91=changed-value"),
+                "unknown v91 properties can be changed through the raw editor");
+
+            ConfiguratorState invalidUi = engine.LoadState(defaultText);
+            invalidUi.Advanced.SetProperty(
+                "ui-hint-mode.hint.grid-area-center",
+                "screen-center");
+            bool invalidUiRejected = false;
+            try
+            {
+                engine.Apply(defaultText, invalidUi);
+            }
+            catch (InvalidOperationException)
+            {
+                invalidUiRejected = true;
+            }
+            Assert(invalidUiRejected, "UI Hint rejects grid center settings");
+
+            ConfiguratorState invalidVariable = engine.LoadState(defaultText);
+            invalidVariable.Advanced.SetProperty("variable.isidling", "true");
+            bool invalidVariableRejected = false;
+            try
+            {
+                engine.Apply(defaultText, invalidVariable);
+            }
+            catch (InvalidOperationException)
+            {
+                invalidVariableRejected = true;
+            }
+            Assert(invalidVariableRejected, "built-in variable declarations are rejected");
+
+            ConfiguratorState invalidAlias = engine.LoadState(defaultText);
+            invalidAlias.Advanced.SetProperty("variable.hint1key", "true");
+            bool invalidAliasRejected = false;
+            try
+            {
+                engine.Apply(defaultText, invalidAlias);
+            }
+            catch (InvalidOperationException)
+            {
+                invalidAliasRejected = true;
+            }
+            Assert(invalidAliasRejected, "variable declarations cannot collide with key aliases");
+
+            ConfiguratorState invalidCommand = engine.LoadState(defaultText);
+            invalidCommand.Advanced.SetProperty(
+                "_recursive-hint-mode.set-variable.gui_test.invalid",
+                "+g");
+            bool invalidCommandRejected = false;
+            try
+            {
+                engine.Apply(defaultText, invalidCommand);
+            }
+            catch (InvalidOperationException)
+            {
+                invalidCommandRejected = true;
+            }
+            Assert(invalidCommandRejected, "malformed variable command keys are rejected");
+
+            string legacySource = defaultText.Replace(
+                "hint1-mode.hint.grid-area-center=",
+                "hint1-mode.hint.active-screen-grid-area-center=");
+            ConfiguratorState legacyState = engine.LoadState(legacySource);
+            legacyState.Advanced.SetProperty(
+                "hint1-mode.hint.grid-area-center",
+                "screen-center");
+            string migrated = engine.Apply(legacySource, legacyState);
+            Assert(
+                migrated.Contains("hint1-mode.hint.grid-area-center=screen-center") &&
+                !migrated.Contains("hint1-mode.hint.active-screen-grid-area-center="),
+                "deprecated active-screen grid center migrates to grid-area-center");
+
+            ConfiguratorState multilineState = engine.LoadState(defaultText);
+            multilineState.Advanced.SetProperty(
+                "_recursive-hint-mode.set-variable.gui_test",
+                "_{!gui_test} +g" + Environment.NewLine + "| +h");
+            string multiline = engine.Apply(defaultText, multilineState);
+            Assert(
+                multiline.Contains("_recursive-hint-mode.set-variable.gui_test=_{!gui_test} +g \\") &&
+                ConfigDocument.Parse(multiline).GetPropertyValue(
+                    "_recursive-hint-mode.set-variable.gui_test") ==
+                "_{!gui_test} +g | +h",
+                "multiline advanced expressions use valid properties continuations");
             ConfiguratorState invalidMotion = ConfiguratorState.CreateDefaults();
             invalidMotion.MouseMaxVelocity = 0;
             bool invalidMotionRejected = false;
@@ -279,7 +462,7 @@ namespace MouseMasterConfigurator
                 "motion settings are embedded in GUI metadata");
             Assert(
                 output.Contains("key-alias.navigateback.us-qwerty=f24"),
-                "cleared aliases use the MouseMaster v89-compatible F24 placeholder");
+                "cleared aliases use the MouseMaster v91-compatible F24 placeholder");
             Assert(
                 !output.Contains("mmcfgunbound") && !output.Contains("virtual-keys="),
                 "generated configuration does not use unsupported virtual keys");
@@ -490,6 +673,86 @@ namespace MouseMasterConfigurator
             Assert(
                 paintsOpaque && focusToggle.BackColor == AppTheme.Surface,
                 "toggle switch paints an opaque surface background (" + languageTag + ")");
+        }
+
+        private static void VerifyAdvancedPage(string defaultText)
+        {
+            string directory = Path.Combine(
+                Path.GetTempPath(),
+                "MouseMasterConfigurator-v91-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            string path = Path.Combine(directory, "mousemaster.properties");
+            File.WriteAllText(path, defaultText, new UTF8Encoding(false));
+            try
+            {
+                L10n.Language = UiLanguage.English;
+                using (var form = new MainForm(path))
+                {
+                    form.Show();
+                    Application.DoEvents();
+                    NavigationButton advancedButton = FindDescendant<NavigationButton>(
+                        form,
+                        delegate(NavigationButton button)
+                        {
+                            return (string)button.Tag == "advanced";
+                        });
+                    Assert(
+                        advancedButton != null &&
+                        advancedButton.Text == L10n.T("category.advanced.title"),
+                        "advanced v91 navigation is present");
+                    SelectCategory(form, advancedButton);
+                    PerformLayoutRecursively(form);
+                    ComboBox modeCombo = FindDescendant<ComboBox>(
+                        form,
+                        delegate(ComboBox combo)
+                        {
+                            return combo.Items.Contains("recursive-hint1-mode");
+                        });
+                    Assert(modeCombo != null, "advanced page exposes a mode selector");
+                    modeCombo.SelectedItem = "recursive-hint1-mode";
+                    Application.DoEvents();
+                    PerformLayoutRecursively(form);
+                    IList<AdvancedPropertyRow> rows =
+                        FindDescendants<AdvancedPropertyRow>(form);
+                    Assert(
+                        rows.Count > 20,
+                        "advanced page exposes v91 property rows");
+                    Assert(
+                        rows.Any(
+                            delegate(AdvancedPropertyRow row)
+                            {
+                                return row.Property.Key ==
+                                    "recursive-hint1-mode.hint.grid-area";
+                            }),
+                        "advanced page exposes recursive Hint controls (rows=" +
+                        rows.Count + "; keys=" +
+                        string.Join(
+                            ",",
+                            rows.Take(8).Select(
+                                delegate(AdvancedPropertyRow row)
+                                {
+                                    return row.Property.Key;
+                                }).ToArray()) + ")");
+                    modeCombo.SelectedItem = "normal-mode";
+                    Application.DoEvents();
+                    PerformLayoutRecursively(form);
+                    rows = FindDescendants<AdvancedPropertyRow>(form);
+                    Assert(
+                        rows.Any(
+                            delegate(AdvancedPropertyRow row)
+                            {
+                                return row.Property.Key ==
+                                    "normal-mode.indicator.render-as-cursor";
+                            }),
+                        "advanced page exposes indicator-as-cursor control");
+                    AssertLabelsFit(form, "advanced");
+                }
+            }
+            finally
+            {
+                if (Directory.Exists(directory))
+                    Directory.Delete(directory, true);
+            }
         }
 
         private static void VerifyMovementPage(MainForm form, string languageTag)

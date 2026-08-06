@@ -10,54 +10,21 @@ on:
         required: true
         default: configurator-v1.0.0
         type: string
-      mousemaster_version:
-        description: Upstream MouseMaster release tag
-        required: true
-        default: '89'
-        type: string
 
 permissions:
   contents: write
 
 jobs:
   publish:
-    name: Publish configurator bundle
+    name: Publish configurator
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-      MOUSEMASTER_VERSION: ${{ inputs.mousemaster_version || '89' }}
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-
-      - name: Download and verify upstream MouseMaster
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path target | Out-Null
-          gh release download $env:MOUSEMASTER_VERSION `
-            --repo petoncle/mousemaster `
-            --pattern mousemaster.exe `
-            --dir target
-
-          $release = gh release view $env:MOUSEMASTER_VERSION `
-            --repo petoncle/mousemaster `
-            --json assets | ConvertFrom-Json
-          $asset = $release.assets |
-            Where-Object name -eq 'mousemaster.exe' |
-            Select-Object -First 1
-          if ($null -eq $asset -or -not $asset.digest.StartsWith('sha256:')) {
-            throw 'The upstream release does not publish a mousemaster.exe SHA-256 digest.'
-          }
-
-          $expected = $asset.digest.Substring('sha256:'.Length)
-          $actual = (Get-FileHash -Algorithm SHA256 target/mousemaster.exe).Hash
-          if ($actual -ne $expected) {
-            throw "Upstream mousemaster.exe digest mismatch: $actual != $expected"
-          }
 
       - name: Build and test configurator
         shell: pwsh
@@ -84,15 +51,9 @@ jobs:
       - name: Stage release assets and checksums
         shell: pwsh
         run: |
-          $releaseDirectory = Join-Path $env:RUNNER_TEMP 'mousemaster-release'
+          $releaseDirectory = Join-Path $env:RUNNER_TEMP 'configurator-release'
           New-Item -ItemType Directory -Force -Path $releaseDirectory | Out-Null
           Copy-Item ./MouseMasterConfigurator.exe $releaseDirectory
-          Copy-Item ./target/mousemaster.exe $releaseDirectory
-          Copy-Item ./configuration/author.properties $releaseDirectory
-          Copy-Item ./configuration/mouseable.properties $releaseDirectory
-          Copy-Item ./configuration/neo-mousekeys-ijkl.properties $releaseDirectory
-          Copy-Item ./configuration/neo-mousekeys-wasd.properties $releaseDirectory
-          Copy-Item ./configuration/warpd.properties $releaseDirectory
           Copy-Item ./configurator/LICENSE `
             (Join-Path $releaseDirectory 'configurator-LICENSE.txt')
 
@@ -117,7 +78,7 @@ jobs:
           $guiVersion = [Version]$guiFileVersion
           $guiDisplayVersion = '{0}.{1}.{2}' -f `
             $guiVersion.Major, $guiVersion.Minor, $guiVersion.Build
-          $title = "MouseMaster Configurator v$guiDisplayVersion + MouseMaster v$env:MOUSEMASTER_VERSION"
+          $title = "MouseMaster Configurator v$guiDisplayVersion"
 
           gh release view $env:RELEASE_TAG `
             --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null

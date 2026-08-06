@@ -89,11 +89,11 @@ namespace MouseMasterConfigurator
                 throw new ArgumentException("Property value cannot be blank.", "propertyValue");
 
             PropertySpan span = FindSpan(propertyKey);
-            string replacement = propertyKey + "=" + propertyValue.Trim();
+            IList<string> replacement = BuildPropertyLines(propertyKey, propertyValue);
             if (span != null)
             {
                 lines.RemoveRange(span.Start, span.End - span.Start + 1);
-                lines.Insert(span.Start, replacement);
+                lines.InsertRange(span.Start, replacement);
                 return;
             }
 
@@ -102,7 +102,7 @@ namespace MouseMasterConfigurator
                 insertionIndex = lines.Count;
             if (insertionIndex > 0 && lines[insertionIndex - 1].Length != 0)
                 lines.Insert(insertionIndex++, string.Empty);
-            lines.Insert(insertionIndex, replacement);
+            lines.InsertRange(insertionIndex, replacement);
         }
 
         public void RemoveProperty(string propertyKey)
@@ -210,6 +210,44 @@ namespace MouseMasterConfigurator
                 result.Add(new KeyValuePair<string, string>(
                     span.Key,
                     GetPropertyValue(span.Key)));
+            }
+            return result;
+        }
+
+        public IList<KeyValuePair<string, string>> ActiveProperties()
+        {
+            var result = new List<KeyValuePair<string, string>>();
+            foreach (PropertySpan span in EnumerateSpans())
+            {
+                result.Add(new KeyValuePair<string, string>(
+                    span.Key,
+                    GetPropertyValue(span.Key)));
+            }
+            return result;
+        }
+
+        private static IList<string> BuildPropertyLines(string propertyKey, string propertyValue)
+        {
+            string normalized = propertyValue.Trim()
+                .Replace("\r\n", "\n")
+                .Replace('\r', '\n');
+            string[] parts = normalized.Split(new[] { '\n' });
+            var result = new List<string>();
+            for (int index = 0; index < parts.Length; index++)
+            {
+                string part = parts[index].Trim();
+                if (index == 0)
+                {
+                    result.Add(
+                        propertyKey + "=" + part +
+                        (parts.Length > 1 && index < parts.Length - 1 ? " \\" : string.Empty));
+                }
+                else
+                {
+                    result.Add(
+                        "  " + part +
+                        (index < parts.Length - 1 ? " \\" : string.Empty));
+                }
             }
             return result;
         }

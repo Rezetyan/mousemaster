@@ -19,7 +19,9 @@ namespace MouseMasterConfigurator
         private bool dirty;
         private bool suppressToggleEvents;
         private bool suppressLanguageEvents;
+        private bool suppressAdvancedEvents;
         private string selectedCategoryId = "general";
+        private string selectedAdvancedMode = AdvancedPropertyCatalog.AllModes;
 
         private TableLayoutPanel mainLayout;
         private FlowLayoutPanel rowsPanel;
@@ -582,6 +584,14 @@ namespace MouseMasterConfigurator
             rowsPanel.SuspendLayout();
             rowsPanel.Controls.Clear();
             string query = searchBox == null ? string.Empty : searchBox.Text.Trim();
+            if (selectedCategoryId == "advanced")
+            {
+                RenderAdvancedRows(query);
+                ResizeRows();
+                rowsPanel.ResumeLayout(true);
+                return;
+            }
+
             IEnumerable<ActionDefinition> actions;
             IEnumerable<NumericSettingDefinition> numericSettings;
             string sectionTitle;
@@ -713,6 +723,243 @@ namespace MouseMasterConfigurator
 
             ResizeRows();
             rowsPanel.ResumeLayout(true);
+        }
+
+        private void RenderAdvancedRows(string query)
+        {
+            CategoryDefinition category = BindingCatalog.FindCategory("advanced");
+            bool searching = query.Length > 0;
+            pageTitle.Text = searching ? L10n.T("search.title") : category.Title;
+            pageDescription.Text = searching
+                ? L10n.F("search.description", query)
+                : category.Description;
+
+            var modePanel = new Panel
+            {
+                Height = DpiHelper.S(68),
+                BackColor = AppTheme.Surface,
+                Margin = new Padding(0)
+            };
+            var modeLabel = new Label
+            {
+                Text = L10n.T("advanced.mode"),
+                Font = AppTheme.Font(9.5f, FontStyle.Bold),
+                ForeColor = AppTheme.Text,
+                AutoSize = false,
+                Location = new Point(0, DpiHelper.S(13)),
+                Size = DpiHelper.Sz(180, 24)
+            };
+            var modeCombo = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                FlatStyle = FlatStyle.Flat,
+                Font = AppTheme.Font(9f, FontStyle.Regular),
+                ForeColor = AppTheme.Text,
+                BackColor = Color.White,
+                Size = DpiHelper.Sz(300, 32),
+                Location = DpiHelper.Pt(188, 9),
+                Anchor = AnchorStyles.Top | AnchorStyles.Left
+            };
+            modeCombo.Items.Add(AdvancedPropertyCatalog.AllModes);
+            var modes = new List<string>();
+            if (state.Advanced != null)
+                modes.AddRange(state.Advanced.Modes);
+            string[] fallbackModes =
+            {
+                "normal-mode", "hint1-mode", "hint2-mode", "ui-hint-mode",
+                "screen-selection-mode", "recursive-hint1-mode"
+            };
+            foreach (string mode in fallbackModes)
+            {
+                if (!modes.Contains(mode, StringComparer.OrdinalIgnoreCase))
+                    modes.Add(mode);
+            }
+            foreach (string mode in modes)
+                modeCombo.Items.Add(mode);
+            int selectedIndex = 0;
+            for (int index = 0; index < modeCombo.Items.Count; index++)
+            {
+                if (string.Equals(
+                        modeCombo.Items[index].ToString(),
+                        selectedAdvancedMode,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedIndex = index;
+                    break;
+                }
+            }
+            suppressAdvancedEvents = true;
+            modeCombo.SelectedIndex = selectedIndex;
+            suppressAdvancedEvents = false;
+            modeCombo.SelectedIndexChanged += delegate
+            {
+                if (suppressAdvancedEvents)
+                    return;
+                selectedAdvancedMode = modeCombo.SelectedItem.ToString();
+                RenderRows();
+            };
+            modePanel.Controls.Add(modeLabel);
+            modePanel.Controls.Add(modeCombo);
+            rowsPanel.Controls.Add(modePanel);
+
+            if (!searching &&
+                !string.Equals(selectedAdvancedMode, AdvancedPropertyCatalog.AllModes, StringComparison.Ordinal))
+                EnsureAdvancedTemplates(selectedAdvancedMode);
+
+            IEnumerable<AdvancedPropertyValue> properties = state.Advanced == null
+                ? new AdvancedPropertyValue[0]
+                : state.Advanced.PropertiesForMode(selectedAdvancedMode);
+            properties = properties.Where(
+                delegate(AdvancedPropertyValue property)
+                {
+                    AdvancedPropertyDefinition definition =
+                        AdvancedPropertyCatalog.Find(property.Key);
+                    string title = definition == null ? property.Key : definition.Title;
+                    string description = definition == null ? string.Empty : definition.Description;
+                    return !searching ||
+                           property.Key.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                           title.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                           description.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0 ||
+                           (property.CurrentValue ?? string.Empty).IndexOf(
+                               query,
+                               StringComparison.CurrentCultureIgnoreCase) >= 0;
+                });
+            List<AdvancedPropertyValue> visible = properties.ToList();
+
+            var section = new Panel
+            {
+                Height = DpiHelper.S(52),
+                BackColor = AppTheme.Surface,
+                Margin = new Padding(0)
+            };
+            var sectionLabel = new Label
+            {
+                Text = searching ? L10n.T("advanced.search") : L10n.T("advanced.section"),
+                Font = AppTheme.Font(11.5f, FontStyle.Bold),
+                ForeColor = AppTheme.Text,
+                AutoSize = false,
+                AutoEllipsis = true,
+                Location = new Point(0, DpiHelper.S(8)),
+                Height = DpiHelper.S(25)
+            };
+            var countLabel = new Label
+            {
+                Text = L10n.F(
+                    visible.Count == 1 ? "section.count.one" : "section.count.many",
+                    visible.Count),
+                Font = AppTheme.Font(8.5f, FontStyle.Regular),
+                ForeColor = AppTheme.MutedText,
+                AutoSize = false,
+                Location = new Point(0, DpiHelper.S(32)),
+                Height = DpiHelper.S(18)
+            };
+            section.Controls.Add(sectionLabel);
+            section.Controls.Add(countLabel);
+            rowsPanel.Controls.Add(section);
+
+            foreach (AdvancedPropertyValue property in visible)
+            {
+                var row = new AdvancedPropertyRow(
+                    property,
+                    AdvancedPropertyCatalog.Find(property.Key));
+                row.ValueChanged += OnAdvancedValueChanged;
+                row.ClearRequested += OnAdvancedValueCleared;
+                rowsPanel.Controls.Add(row);
+            }
+
+            if (!searching)
+            {
+                var add = new AdvancedAddPropertyRow();
+                add.AddRequested += OnAddAdvancedProperty;
+                rowsPanel.Controls.Add(add);
+            }
+
+            if (visible.Count == 0 && searching)
+            {
+                var empty = new Label
+                {
+                    Text = L10n.T("row.empty"),
+                    Font = AppTheme.Font(10f, FontStyle.Regular),
+                    ForeColor = AppTheme.MutedText,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    Height = DpiHelper.S(120),
+                    Margin = new Padding(0)
+                };
+                rowsPanel.Controls.Add(empty);
+            }
+        }
+
+        private void EnsureAdvancedTemplates(string mode)
+        {
+            if (state.Advanced == null)
+                state.Advanced = new AdvancedConfiguratorState();
+            foreach (string key in AdvancedPropertyCatalog.TemplateKeys(mode))
+                state.Advanced.GetOrCreate(key);
+        }
+
+        private void OnAdvancedValueChanged(object sender, EventArgs e)
+        {
+            var row = sender as AdvancedPropertyRow;
+            if (row == null || state.Advanced == null)
+                return;
+            try
+            {
+                state.Advanced.SetProperty(row.Property.Key, row.EditedValue);
+                SetDirty(true);
+                ShowStatus(
+                    L10n.F("status.updated", row.Property.Key),
+                    AppTheme.Warning);
+                RenderRows();
+            }
+            catch (Exception exception)
+            {
+                MessageBox.Show(
+                    this,
+                    exception.Message,
+                    L10n.T("msg.advanced"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
+        }
+
+        private void OnAdvancedValueCleared(object sender, EventArgs e)
+        {
+            var row = sender as AdvancedPropertyRow;
+            if (row == null || state.Advanced == null)
+                return;
+            state.Advanced.RemoveProperty(row.Property.Key);
+            SetDirty(true);
+            RenderRows();
+        }
+
+        private void OnAddAdvancedProperty(object sender, EventArgs e)
+        {
+            var row = sender as AdvancedAddPropertyRow;
+            if (row == null || state.Advanced == null)
+                return;
+            try
+            {
+                if (row.NewKey.Length == 0 || row.NewValue.Trim().Length == 0)
+                    throw new InvalidOperationException(L10n.T("engine.advancedRequired"));
+                if (!AdvancedPropertyCatalog.IsAdvancedPropertyKey(row.NewKey))
+                    throw new InvalidOperationException(L10n.T("engine.advancedKey"));
+                if (state.Advanced.GetProperty(row.NewKey) != null &&
+                    state.Advanced.GetProperty(row.NewKey).CurrentValue != null)
+                    throw new InvalidOperationException(L10n.T("engine.advancedDuplicate"));
+                state.Advanced.SetProperty(row.NewKey, row.NewValue);
+                selectedAdvancedMode = AdvancedConfiguratorState.ModeName(row.NewKey);
+                SetDirty(true);
+                RenderRows();
+            }
+            catch (Exception exception)
+            {
+                MessageBox.Show(
+                    this,
+                    exception.Message,
+                    L10n.T("msg.advanced"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+            }
         }
 
         private void ResizeRows()

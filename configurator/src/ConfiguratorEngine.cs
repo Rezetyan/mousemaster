@@ -81,6 +81,7 @@ namespace MouseMasterConfigurator
             ConfigDocument document = ConfigDocument.Parse(text);
             IDictionary<string, string> metadata = document.ReadMetadata();
             ConfiguratorState state = ConfiguratorState.CreateDefaults();
+            state.Advanced = AdvancedConfiguratorState.FromDocument(document);
             ImportMotionSettings(document, metadata, state);
 
             if (metadata.Count > 0 && metadata.ContainsKey("mmcfg.version"))
@@ -110,9 +111,8 @@ namespace MouseMasterConfigurator
 
         public string Apply(string sourceText, ConfiguratorState state)
         {
-            Validate(state);
-
             ConfigDocument document = ConfigDocument.Parse(sourceText);
+            Validate(state, document);
             document.RestoreManagedComments();
             document.RemoveMetadata();
             foreach (string mode in FocusModes)
@@ -131,7 +131,7 @@ namespace MouseMasterConfigurator
             UpdateMotionSettings(document, state);
             UpdateModes(document, state);
             UpdateAutomation(document, state);
-            UpdateVirtualKeys(document);
+            UpdateAdvancedProperties(document, state);
             ApplyFeatureToggles(document, state);
             AppendMetadata(document, state);
 
@@ -157,7 +157,7 @@ namespace MouseMasterConfigurator
             return bool.TryParse(value, out result) && result;
         }
 
-        private static void Validate(ConfiguratorState state)
+        private static void Validate(ConfiguratorState state, ConfigDocument document)
         {
             if (state.GetBindings("activate").Count == 0)
                 throw new InvalidOperationException(L10n.T("engine.activateRequired"));
@@ -177,6 +177,7 @@ namespace MouseMasterConfigurator
             ValidateRange(state.MouseAcceleration, 0, 100000, L10n.T("num.mouse-acceleration.title"));
             ValidateRange(state.WheelMaxVelocity, 1, 100000, L10n.T("num.wheel-max-velocity.title"));
             ValidateRange(state.WheelAcceleration, 0, 100000, L10n.T("num.wheel-acceleration.title"));
+            ValidateAdvanced(state.Advanced, ManagedAliasNames(document, state));
         }
 
         private static void ValidateRange(int value, int minimum, int maximum, string title)
@@ -187,6 +188,243 @@ namespace MouseMasterConfigurator
                     L10n.F("engine.range", title, minimum, maximum));
             }
         }
+
+        private static void ValidateAdvanced(
+            AdvancedConfiguratorState advanced,
+            ISet<string> keyAliasNames)
+        {
+            if (advanced == null)
+                return;
+
+            foreach (AdvancedPropertyValue property in advanced.Properties)
+            {
+                string value = property.CurrentValue;
+                if (string.IsNullOrWhiteSpace(value))
+                    continue;
+
+                AdvancedPropertyDefinition definition = AdvancedPropertyCatalog.Find(property.Key);
+                if (property.Changed && definition != null && AdvancedPropertyCatalog.IsSimpleValue(value))
+                    ValidateAdvancedValue(property.Key, value, definition);
+
+                if (property.Changed && property.Key.StartsWith("variable.", StringComparison.OrdinalIgnoreCase))
+                {
+                    string name = property.Key.Substring("variable.".Length);
+                    ValidateVariableName(name, keyAliasNames);
+                    if (!string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            L10n.F("engine.boolean", property.Key));
+                    }
+                }
+
+                if (property.Changed && string.Equals(property.Key, "virtual-keys", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string name in SplitTokens(value))
+                    {
+                        if (!AdvancedPropertyCatalog.IsVirtualKeyName(name))
+                            throw new InvalidOperationException(
+                                L10n.F("engine.virtualKey", name));
+                    }
+                }
+
+                string commandVariable = CommandVariableName(property.Key);
+                bool isVariableCommand =
+                    property.Key.IndexOf(".set-variable.", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    property.Key.IndexOf(".unset-variable.", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (property.Changed && isVariableCommand && commandVariable == null)
+                    throw new InvalidOperationException(
+                        L10n.F("engine.variableName", property.Key));
+                if (property.Changed && commandVariable != null)
+                    ValidateVariableName(commandVariable, keyAliasNames);
+            }
+
+            foreach (AdvancedPropertyValue typeProperty in advanced.Properties)
+            {
+                string type = typeProperty.CurrentValue;
+                if (type == null ||
+                    !string.Equals(type, "ui", StringComparison.OrdinalIgnoreCase) ||
+                    !AdvancedPropertyCatalog.IsSimpleValue(type))
+                    continue;
+
+                string mode = AdvancedConfiguratorState.ModeName(typeProperty.Key);
+                foreach (AdvancedPropertyValue property in advanced.PropertiesForMode(mode))
+                {
+                    if (property.CurrentValue == null)
+                        continue;
+                    if (!typeProperty.Changed && !property.Changed)
+                        continue;
+                    if (ContainsHintSuffix(property.Key, ".hint.grid-area-width-percent") ||
+                        ContainsHintSuffix(property.Key, ".hint.grid-area-height-percent") ||
+                        ContainsHintSuffix(property.Key, ".hint.grid-area-center") ||
+                        ContainsHintSuffix(property.Key, ".hint.active-screen-grid-area-center"))
+                    {
+                        throw new InvalidOperationException(L10n.T("engine.uiHintArea"));
+                    }
+                    if (ContainsHintSuffix(property.Key, ".hint.grid-area") &&
+                        string.Equals(
+                            property.CurrentValue,
+                            "last-selected-hint-cell",
+                            StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(L10n.T("engine.uiHintSource"));
+                    }
+                }
+            }
+        }
+
+        private static void ValidateAdvancedValue(
+            string propertyKey,
+            string value,
+            AdvancedPropertyDefinition definition)
+        {
+            if (definition.Kind == AdvancedValueKind.Choice)
+            {
+                if (!definition.Choices.Contains(value, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(
+                        L10n.F(
+                            "engine.choice",
+                            propertyKey,
+                            string.Join(", ", definition.Choices)));
+                return;
+            }
+
+            if (definition.Kind == AdvancedValueKind.Boolean)
+            {
+                if (!string.Equals(value, "true", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(L10n.F("engine.boolean", propertyKey));
+                return;
+            }
+
+            if (definition.Kind == AdvancedValueKind.Color)
+            {
+                if (!System.Text.RegularExpressions.Regex.IsMatch(value, "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"))
+                    throw new InvalidOperationException(L10n.F("engine.color", propertyKey));
+                return;
+            }
+
+            if (definition.Kind != AdvancedValueKind.Integer &&
+                definition.Kind != AdvancedValueKind.Decimal)
+                return;
+
+            double parsed;
+            if (!double.TryParse(
+                    value,
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out parsed) ||
+                parsed < definition.Minimum ||
+                parsed > definition.Maximum ||
+                (definition.Kind == AdvancedValueKind.Integer &&
+                 Math.Abs(parsed - Math.Round(parsed)) > 0.000001))
+            {
+                throw new InvalidOperationException(
+                    L10n.F(
+                        "engine.range",
+                        propertyKey,
+                        definition.Minimum.ToString(CultureInfo.InvariantCulture),
+                        definition.Maximum.ToString(CultureInfo.InvariantCulture)));
+            }
+        }
+
+        private static void ValidateVariableName(string name, ISet<string> keyAliasNames)
+        {
+            if (!AdvancedPropertyCatalog.IsVariableName(name) ||
+                string.Equals(name, "isidling", StringComparison.OrdinalIgnoreCase) ||
+                KeyChord.IsModifier(name) ||
+                name.Length == 1 ||
+                ReservedVariableKeyNames.Contains(name) ||
+                keyAliasNames.Contains(name))
+            {
+                throw new InvalidOperationException(L10n.F("engine.variableName", name));
+            }
+        }
+
+        private static ISet<string> ManagedAliasNames(
+            ConfigDocument document,
+            ConfiguratorState state)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> property in document.ActiveProperties())
+            {
+                const string prefix = "key-alias.";
+                if (!property.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string alias = property.Key.Substring(prefix.Length);
+                int separator = alias.IndexOf('.');
+                if (separator >= 0)
+                    alias = alias.Substring(0, separator);
+                if (alias.Length > 0)
+                    result.Add(alias);
+            }
+
+            foreach (ActionDefinition action in BindingCatalog.Actions)
+            {
+                if (!string.IsNullOrWhiteSpace(action.AliasName))
+                    result.Add(action.AliasName);
+            }
+            result.UnionWith(new[] { "enablemod", "enablekey", "windowmod", "uihintmod" });
+            if (state.FocusModeEnabled)
+            {
+                foreach (string mode in FocusModes)
+                    result.Add(FocusAliasName(mode));
+            }
+            return result;
+        }
+
+        private static string CommandVariableName(string propertyKey)
+        {
+            string[] prefixes =
+            {
+                ".set-variable.",
+                ".unset-variable."
+            };
+            foreach (string prefix in prefixes)
+            {
+                int index = propertyKey.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+                if (index < 0)
+                    continue;
+                string name = propertyKey.Substring(index + prefix.Length);
+                return name.IndexOf('.') < 0 ? name : null;
+            }
+            return null;
+        }
+
+        private static bool ContainsHintSuffix(string key, string suffix)
+        {
+            int index = key.IndexOf(suffix, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+                return false;
+            int end = index + suffix.Length;
+            return end == key.Length || key[end] == '.';
+        }
+
+        private static IEnumerable<string> SplitTokens(string value)
+        {
+            return (value ?? string.Empty).Split(
+                new[] { ' ', '\t', '\r', '\n' },
+                StringSplitOptions.RemoveEmptyEntries);
+        }
+
+        private static readonly HashSet<string> ReservedVariableKeyNames =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "tab", "enter", "pause", "scrolllock", "capslock", "esc", "space",
+                "pageup", "pagedown", "end", "home", "printscreen", "insert", "del",
+                "break", "backspace", "menu", "numlock",
+                "leftctrl", "rightctrl", "leftshift", "rightshift",
+                "leftalt", "rightalt", "leftwin", "rightwin",
+                "uparrow", "downarrow", "leftarrow", "rightarrow",
+                "numpad0", "numpad1", "numpad2", "numpad3", "numpad4",
+                "numpad5", "numpad6", "numpad7", "numpad8", "numpad9",
+                "numpadmultiply", "numpadadd", "numpadsubtract", "numpaddecimal", "numpaddivide",
+                "leftcurlybrace", "rightcurlybrace", "caret", "pipe", "underscore",
+                "plus", "minus", "hash", "backslash",
+                "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8",
+                "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
+                "f17", "f18", "f19", "f20", "f21", "f22", "f23", "f24"
+            };
 
         private static void ImportMotionSettings(
             ConfigDocument document,
@@ -639,23 +877,56 @@ namespace MouseMasterConfigurator
                 JoinBranches(altTabModifiers.Select(delegate(string key) { return "-" + key; })));
         }
 
-        private void UpdateVirtualKeys(ConfigDocument document)
+        private static void UpdateAdvancedProperties(
+            ConfigDocument document,
+            ConfiguratorState state)
         {
-            var preserved = new List<string>();
-            string existing = document.GetPropertyValue("virtual-keys");
-            if (!string.IsNullOrWhiteSpace(existing))
+            if (state.Advanced == null)
+                return;
+
+            foreach (AdvancedPropertyValue property in state.Advanced.ChangedProperties())
             {
-                preserved.AddRange(existing.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)
-                    .Where(delegate(string key)
-                    {
-                        return !key.StartsWith("mmcfgunbound", StringComparison.OrdinalIgnoreCase);
-                    }));
+                if (string.Equals(property.Key, "virtual-keys", StringComparison.OrdinalIgnoreCase))
+                {
+                    string[] virtualKeys = SplitTokens(property.CurrentValue)
+                        .Where(delegate(string key)
+                        {
+                            return !key.StartsWith(
+                                "mmcfgunbound",
+                                StringComparison.OrdinalIgnoreCase);
+                        })
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    if (virtualKeys.Length == 0)
+                        document.RemoveProperty(property.Key);
+                    else
+                        document.SetProperty(property.Key, string.Join(" ", virtualKeys));
+                    continue;
+                }
+
+                if (property.Removed)
+                    document.RemoveProperty(property.Key);
+                else
+                    document.SetProperty(property.Key, property.CurrentValue);
+
+                if (ContainsHintSuffix(property.Key, ".hint.grid-area-center"))
+                    RemoveDeprecatedCenterProperty(document, property.Key);
             }
-            preserved = preserved.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            if (preserved.Count == 0)
-                document.RemoveProperty("virtual-keys");
-            else
-                document.SetProperty("virtual-keys", string.Join(" ", preserved.ToArray()));
+        }
+
+        private static void RemoveDeprecatedCenterProperty(
+            ConfigDocument document,
+            string propertyKey)
+        {
+            const string currentSuffix = ".hint.grid-area-center";
+            int index = propertyKey.IndexOf(currentSuffix, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+                return;
+            string deprecatedKey =
+                propertyKey.Substring(0, index) +
+                ".hint.active-screen-grid-area-center" +
+                propertyKey.Substring(index + currentSuffix.Length);
+            document.RemoveProperty(deprecatedKey);
         }
 
         private static void ApplyFeatureToggles(ConfigDocument document, ConfiguratorState state)

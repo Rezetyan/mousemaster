@@ -311,6 +311,7 @@ namespace MouseMasterConfigurator
         public int MouseAcceleration { get; set; }
         public int WheelMaxVelocity { get; set; }
         public int WheelAcceleration { get; set; }
+        public AdvancedConfiguratorState Advanced { get; set; }
 
         public IList<KeyChord> GetBindings(string actionId)
         {
@@ -377,7 +378,10 @@ namespace MouseMasterConfigurator
                 MouseMaxVelocity = MouseMaxVelocity,
                 MouseAcceleration = MouseAcceleration,
                 WheelMaxVelocity = WheelMaxVelocity,
-                WheelAcceleration = WheelAcceleration
+                WheelAcceleration = WheelAcceleration,
+                Advanced = Advanced == null
+                    ? new AdvancedConfiguratorState()
+                    : Advanced.Clone()
             };
             foreach (KeyValuePair<string, List<KeyChord>> pair in bindings)
                 clone.SetBindings(pair.Key, pair.Value);
@@ -397,6 +401,7 @@ namespace MouseMasterConfigurator
             };
             foreach (ActionDefinition definition in BindingCatalog.Actions)
                 state.SetBindings(definition.Id, KeyChord.ParseList(definition.DefaultBindings));
+            state.Advanced = new AdvancedConfiguratorState();
             return state;
         }
     }

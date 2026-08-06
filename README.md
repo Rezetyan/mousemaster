@@ -56,7 +56,7 @@ https://github.com/petoncle/mousemaster/assets/39304282/2dadbfa0-1270-41ff-9e18-
 
 ### Optional Windows GUI configurator
 
-This fork includes a community-maintained WinForms configurator for MouseMaster v89. It can edit
+This fork includes a community-maintained WinForms configurator for MouseMaster v91. It can edit
 37 keyboard and mouse actions, mouse and wheel motion values, focus-mode input swallowing, and
 Alt-Tab centering while preserving properties and comments it does not manage.
 

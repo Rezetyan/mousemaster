@@ -4,7 +4,7 @@ using System.Linq;
 namespace MouseMasterConfigurator
 {
     /// <summary>
-    /// Declares the six categories, 37 actions and four numeric settings the GUI
+    /// Declares the seven categories, 37 actions and four numeric settings the GUI
     /// can edit. Display text is not stored here: titles and descriptions are
     /// resolved from L10n using "category.&lt;id&gt;", "action.&lt;id&gt;" and
     /// "num.&lt;id&gt;" keys so the UI language can switch at runtime.
@@ -18,7 +18,8 @@ namespace MouseMasterConfigurator
             new CategoryDefinition("mouse"),
             new CategoryDefinition("modes"),
             new CategoryDefinition("hints"),
-            new CategoryDefinition("automation")
+            new CategoryDefinition("automation"),
+            new CategoryDefinition("advanced")
         };
 
         public static readonly IList<NumericSettingDefinition> NumericSettings =

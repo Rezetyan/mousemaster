@@ -1,7 +1,7 @@
 # MouseMaster Windows 个性化配置器
 
 这是 `Rezetyan/mousemaster` fork 提供的社区 GUI，不是上游 MouseMaster 的官方组件。
-配置器面向 MouseMaster v89 properties，使用 .NET Framework WinForms 编写，不依赖
+配置器面向 MouseMaster v91 properties，使用 .NET Framework WinForms 编写，不依赖
 第三方 NuGet 包。界面支持简体中文和 English，默认跟随系统语言，可在侧栏底部随时切换；
 选择结果保存在 `HKCU\Software\MouseMasterConfigurator`。
 
@@ -10,7 +10,7 @@
 
 ## 功能边界
 
-- 六个分类中的 37 项操作均可编辑对应按键。
+- 七个分类中的 37 项操作均可编辑对应按键。
 - 可以编辑鼠标最高速度、鼠标加速度、滚轮最高速度和滚轮加速度。
 - 按操作能力支持单键、组合键、备用键和清空。
 - 同一模式作用域中出现完全相同的快捷键时，新设置保留，旧绑定清除并提示。
@@ -20,10 +20,13 @@
 - 可以恢复构建时嵌入的默认配置。
 - 专注模式为八个键盘鼠标模式分别生成兜底吞键规则，同时保留该模式已有的非吞键组合。
 - Alt-Tab 自动居中可以独立开关并修改触发组合。
+- v91 高级设置页可以按模式编辑递归 Hint 区域和网格尺寸、Decoration / subdecoration /
+  subsubdecoration、UI Hint 扫描范围、选中单元格 Zoom、Indicator 作为系统光标、变量、
+  虚拟键和复杂 `set-variable` / `unset-variable` / `reset-variables` 表达式。
 
 四个速度输入只替换动态属性的普通档分支，并保留初始速度及慢速、快速、超慢速分支。
 最高速度范围为 `1..100000`，加速度范围为 `0..100000`；加速度设为 0 可关闭加速。
-GUI 不负责编辑初始速度、各修饰键分支、颜色、网格尺寸、Hint 密度等其他数值参数。
+GUI 不负责编辑初始速度、各修饰键分支和未列入 v91 高级页的内部实现参数。
 
 ## 目录结构
 
@@ -53,16 +56,16 @@ configurator/
 
 | 文件 | 职责 |
 |---|---|
-| `BindingCatalog.cs` | 六个分类、37 项操作、4 项数值设置、默认值和冲突作用域 |
+| `BindingCatalog.cs` | 七个分类、37 项操作、4 项数值设置、默认值和冲突作用域 |
 | `Models.cs` | 快捷键模型、数值设置、状态模型与冲突解析 |
 | `ConfigDocument.cs` | 保留式 properties 编辑、元数据、原子写入和嵌入默认值 |
 | `ConfiguratorEngine.cs` | 把 GUI 状态转换为实际 MouseMaster 属性与逐模式专注兜底规则 |
 | `DpiHelper.cs` | 96 DPI 设计尺寸到当前显示器 DPI 的像素换算 |
 | `Localization.cs` | 中英文案字典、当前语言、注册表语言偏好 |
-| `KeyCaptureDialog.cs` | Windows 按键捕获和 v89 键名转换 |
+| `KeyCaptureDialog.cs` | Windows 按键捕获和 v91 键名转换 |
 | `MainForm.cs` | 主界面、按键与数值输入、保存、重新读取、冲突提示和恢复流程 |
 | `SelfTests.cs` | 无测试框架依赖的内置回归测试 |
-| `FocusModeIntegrationTest.cs` | 向真实前台窗口注入按键的 v89 端到端测试 |
+| `FocusModeIntegrationTest.cs` | 向真实前台窗口注入按键的 v91 端到端测试 |
 
 ## 环境要求
 
@@ -71,7 +74,7 @@ configurator/
 - 64 位 .NET Framework C# 编译器：
   `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`。
 - 仓库中存在 `configuration/neo-mousekeys-ijkl.properties`，构建时将其嵌入为恢复默认值。
-- 仅运行端到端测试时，需要在仓库根目录放置 MouseMaster v89 `mousemaster.exe`。
+- 仅运行端到端测试时，需要在仓库根目录放置 MouseMaster v91 `mousemaster.exe`。
 
 `app.manifest` 使用 `asInvoker`，配置器不会主动请求管理员权限，并声明 Per-Monitor
 V2 DPI 感知。所有界面像素尺寸按 96 DPI 设计，经 `DpiHelper` 换算到当前显示器 DPI，
@@ -145,7 +148,7 @@ WinForms 可执行文件提供无界面的自检入口：
 - 完整冲突报告与“新设置优先”行为。
 - 37 项目录操作都会改变真实配置正文。
 - 四项速度设置的导入、范围检查、动态分支保留、元数据回读和初始速度保护。
-- v89 特殊键名和小键盘无布局别名。
+- v91 特殊键名和小键盘无布局别名。
 - 专注模式八个逐模式兜底别名、非吞键组合排除、关闭后的清理与宏恢复。
 - 元数据回读、属性唯一性和非空检查。
 - 原子恢复、默认内容一致性及 `.gui-backup` 内容。
@@ -156,10 +159,10 @@ WinForms 可执行文件提供无界面的自检入口：
 成功时日志最后一行形如：
 
 ```text
-PASS: 299 assertions
+PASS: 331 assertions
 ```
 
-## v89 专注模式集成测试
+## v91 专注模式集成测试
 
 `FocusModeIntegrationTest.cs` 会启动真实 `mousemaster.exe`，创建一个输入接收窗口，并验证：
 
@@ -187,7 +190,7 @@ $compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 配置覆盖到根目录正式配置：
 
 ```powershell
-$runtime = '.\configurator\build\v89-runtime'
+$runtime = '.\configurator\build\v91-runtime'
 New-Item -ItemType Directory -Path $runtime -Force | Out-Null
 Copy-Item .\mousemaster.exe "$runtime\mousemaster.exe" -Force
 Copy-Item .\configurator\build\acceptance.properties `
@@ -218,12 +221,12 @@ PASS: focus mode preserved configured combos, swallowed unhandled input, and res
 GUI 管理的状态写入文件末尾、由注释包围的 `mmcfg` 元数据块。MouseMaster 会忽略该块。
 再次保存前，配置器先移除旧元数据并基于磁盘最新正文重建，未知属性和普通注释会保留。
 
-被清空的 MouseMaster 别名使用 `F24` 作为 v89 可解析的内部占位；捕获器因此禁止用户
-分配 F24。小键盘键不能参与 v89 的 `.us-qwerty` 跨布局转换，生成器会自动把包含
+被清空的 MouseMaster 别名使用 `F24` 作为 v91 可解析的内部占位；捕获器因此禁止用户
+分配 F24。小键盘键不能参与 v91 的 `.us-qwerty` 跨布局转换，生成器会自动把包含
 `numpad*` 或 `numlock` 的别名迁移为无布局后缀形式。
 
 专注模式为八个模式分别生成一个完整吞键别名，并从每个别名中排除该模式已有 `#`
-非吞键组合所使用的按键和已按下前置条件。别名不带布局后缀，否则 v89 会尝试转换
+非吞键组合所使用的按键和已按下前置条件。别名不带布局后缀，否则 v91 会尝试转换
 小键盘键，并可能在非 `us-qwerty` 活动布局上拒绝整个配置。
 
 普通模式的入口组合（模式切换、退出、透传、导航宏、滚轮启动）按"同主键互斥"生成：
@@ -235,7 +238,7 @@ GUI 管理的状态写入文件末尾、由注释包围的 `mmcfg` 元数据块�
 启用专注模式时，普通模式中会向操作系统发送按键的应用前进 / 后退、方向键映射和
 Alt-Tab 监听会被注释。关闭专注模式后，前两类属性会恢复，Alt-Tab 监听则继续服从独立
 的自动居中开关。Alt-Tab 自动居中关闭时，从入口到
-`center-on-active-window-mode` 返回规则的完整属性链都会被注释，避免产生 v89
+`center-on-active-window-mode` 返回规则的完整属性链都会被注释，避免产生 v91
 不允许的孤立模式。
 
 ## 发布前检查
@@ -244,7 +247,7 @@ Alt-Tab 监听会被注释。关闭专注模式后，前两类属性会恢复，
 
 1. 重新运行 `configurator/build.ps1`，确认编译退出码为 0。
 2. 运行完整 `--self-test`，确认报告没有 `FAIL`。
-3. 用未经手工修改的验收配置启动本机 v89，确认输出
+3. 用未经手工修改的验收配置启动本机 v91，确认输出
    `Loaded configuration file mousemaster.properties`。
 4. 运行专注模式集成测试并确认六项 `OK`。
 5. 确认测试结束后没有遗留 MouseMaster、配置器或集成测试进程。
