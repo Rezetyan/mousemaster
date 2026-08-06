@@ -1,5 +1,6 @@
 package mousemaster;
 
+import io.qt.core.QEvent;
 import io.qt.QtUtilities;
 import io.qt.widgets.QApplication;
 import org.slf4j.Logger;
@@ -82,7 +83,11 @@ public class QtManager {
             throw e2;
         }
         QtUtilities.putenv("QT_ENABLE_HIGHDPI_SCALING", "0"); // Only works on Windows?
-        logger.trace("highDpiScaleFactorRoundingPolicy is " + QApplication.highDpiScaleFactorRoundingPolicy());
+        // Qt's raster engine caches glyph masks only below this size and otherwise falls back to
+        // filling a path per glyph, ~50x slower. The default 64 is reached by a 16pt font at 300%
+        // scaling, well within what a hint mesh uses.
+        QtUtilities.putenv("QT_MAX_CACHED_GLYPH_SIZE", "256");
+        logger.trace("High DPI scale factor rounding policy is " + QApplication.highDpiScaleFactorRoundingPolicy());
         // Default font engine on Windows is directwrite. Antialiasing seems better with gdi.
         QApplication.initialize(new String[] { "-platform", "windows:fontengine=gdi" });
 //        QApplication.initialize(new String[] { });
@@ -109,6 +114,9 @@ public class QtManager {
 
     public static void processEvents() {
         QApplication.processEvents();
+        // disposeLater posts a deletion that only an exec() loop returning to itself carries
+        // out, and this application never runs one: without this the widgets pile up.
+        QApplication.sendPostedEvents(null, QEvent.Type.DeferredDispose);
     }
 
     private static File createExtractDirectory(String tempDirectory) throws IOException {

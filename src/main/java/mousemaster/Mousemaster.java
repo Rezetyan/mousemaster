@@ -27,10 +27,13 @@ public class Mousemaster {
     private List<String> configurationProperties;
     private KeyboardLayout activeKeyboardLayout;
     private KeyboardLayout forcedActiveKeyboardLayout;
+    private final boolean preWarmHints;
 
-    public Mousemaster(Path configurationPath, Platform platform) throws IOException {
+    public Mousemaster(Path configurationPath, Platform platform, boolean preWarmHints)
+            throws IOException {
         this.configurationPath = configurationPath;
         this.platform = platform;
+        this.preWarmHints = preWarmHints;
         this.activeKeyboardLayout = platform.activeKeyboardLayout();
         QtManager.initialize();
         loadConfiguration(true);
@@ -48,46 +51,59 @@ public class Mousemaster {
             previousIterationBeginTime = iterationBeginTime;
             double delta = deltaNanos / 1e9d;
             long timeBeforeOp = iterationBeginTime;
+            long pumpEventsNanos = 0;
             updateConfiguration();
             long timeAfterOp = System.nanoTime();
             long updateConfigurationDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             updateActiveKeyboardLayout(delta);
             timeAfterOp = System.nanoTime();
             long updateActiveKeyboardLayoutDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             QtManager.processEvents();
+            timeAfterOp = System.nanoTime();
+            long qtDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
+            timeBeforeOp = timeAfterOp;
             platform.update(delta);
             timeAfterOp = System.nanoTime();
             long platformDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             modeController.update(delta);
             timeAfterOp = System.nanoTime();
             long modeControllerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             mouseManager.update(delta);
             timeAfterOp = System.nanoTime();
             long mouseControllerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             keyboardManager.update(delta);
             timeAfterOp = System.nanoTime();
             long keyboardManagerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             indicatorManager.update(delta);
             timeAfterOp = System.nanoTime();
             long indicatorManagerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             zoomManager.update(delta);
             timeAfterOp = System.nanoTime();
+            long zoomManagerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
             platform.pumpEvents();
-            timeBeforeOp = timeAfterOp;
+            timeBeforeOp = System.nanoTime();
+            pumpEventsNanos += timeBeforeOp - timeAfterOp;
             macroPlayer.update(delta);
             timeAfterOp = System.nanoTime();
             long macroPlayerDuration = (long) ((timeAfterOp - timeBeforeOp) / 1e6);
@@ -98,11 +114,14 @@ public class Mousemaster {
                 logger.trace("Long iteration duration: " + iterationDuration + "ms, " +
                              "updateConfigurationDuration = " + updateConfigurationDuration + "ms, " +
                              "updateActiveKeyboardLayoutDuration = " + updateActiveKeyboardLayoutDuration + "ms, " +
+                             "pumpEventsDuration = " + pumpEventsNanos / 1_000_000 + "ms, " +
+                             "qtDuration = " + qtDuration + "ms, " +
                              "platformDuration = " + platformDuration + "ms, " +
                              "modeControllerDuration = " + modeControllerDuration + "ms, " +
                              "mouseControllerDuration = " + mouseControllerDuration + "ms, " +
                              "keyboardManagerDuration = " + keyboardManagerDuration + "ms, " +
                              "indicatorManagerDuration = " + indicatorManagerDuration + "ms, " +
+                             "zoomManagerDuration = " + zoomManagerDuration + "ms, " +
                              "macroPlayerDuration = " + macroPlayerDuration + "ms");
             }
             platform.sleep();
@@ -167,6 +186,10 @@ public class Mousemaster {
             activeKeyboardLayout = forcedActiveKeyboardLayout;
         if (configuration.logLevel() != null)
             MousemasterApplication.setLogLevel(configuration.logLevel());
+        MousemasterApplication.setModeColumnWidth(
+                configuration.modeMap().modes().stream()
+                             .mapToInt(mode -> mode.name().length())
+                             .max().orElse(0));
         if (configuration.logToFile())
             MousemasterApplication.enableLogToFile();
         else
@@ -205,7 +228,7 @@ public class Mousemaster {
                         platform.clock(),
                         unpressedComboPreconditionKeys,
                         pressedComboPreconditionKeys, configuration.logRedactKeys(),
-                        configuration.modeMap());
+                        configuration.modeMap(), configuration.initiallySetVariables());
         keyboardManager = new KeyboardManager(comboWatcher, hintManager,
                 platform.keyRegurgitator());
         macroPlayer = new MacroPlayer(platform.clock(), comboWatcher, keyboardManager, platform.keyboard());
@@ -231,8 +254,11 @@ public class Mousemaster {
         modeController.switchMode(Mode.IDLE_MODE_NAME);
         platform.reset(mouseManager, keyboardManager,
                 configuration.modeMap(),
+                zoomManager,
                 List.of(mouseManager, gridManager, hintManager, screenManager,
                         zoomManager), activeKeyboardLayout);
+        if (preWarmHints)
+            hintManager.preWarmHintMeshes(configuration.modeMap());
     }
 
 }

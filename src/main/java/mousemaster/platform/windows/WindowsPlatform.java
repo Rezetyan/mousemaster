@@ -18,6 +18,7 @@ import mousemaster.KeyEvent.ReleaseKeyEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
@@ -43,6 +44,7 @@ public class WindowsPlatform implements Platform {
     private KeyboardManager keyboardManager;
     private List<MousePositionListener> mousePositionListeners;
     private ModeMap modeMap;
+    private ZoomManager zoomManager;
     private final Map<Key, AtomicReference<Double>> currentlyPressedNotEatenKeys = new HashMap<>();
     private WinUser.HHOOK keyboardHook;
     private WinUser.HHOOK mouseHook;
@@ -72,6 +74,8 @@ public class WindowsPlatform implements Platform {
     private final Set<Key> keysPressedInHook = new HashSet<>();
     private Mode currentMode;
     private double stuckKeyCheckTimer;
+    private ExtendedKernel32.PhandlerRoutine consoleCtrlHandler;
+    private volatile boolean killProcessRequested;
 
     public WindowsPlatform(boolean multipleInstancesAllowed, boolean keyRegurgitationEnabled,
                            boolean ignoreInjectedEvents) {
@@ -89,13 +93,15 @@ public class WindowsPlatform implements Platform {
 
     @Override
     public void update(double delta) {
-        mouse.processPendingCursorRestore();
+        if (killProcessRequested)
+            killProcess(0);
         overlay.setWaitForZoomBeforeRepainting(false);
         keyboard.update(delta);
         sanityCheckCurrentlyPressedKeys(delta);
         enforceWindowsTopmostTimer -= delta;
-        if (enforceWindowsTopmostTimer < 0) {
-            // Every 200ms.
+        // Every 200ms, but not during an animation: SetWindowPos would cost it a frame.
+        if (enforceWindowsTopmostTimer < 0 && !overlay.hintTransitionAnimating() &&
+            !zoomManager.animating()) {
             enforceWindowsTopmostTimer = 0.2;
             overlay.setTopmost();
         }
@@ -136,10 +142,14 @@ public class WindowsPlatform implements Platform {
             overlay.mouseMoved(lastMousePosition);
         }
         pumpEvents();
+        // A hint transition's and a zoom animation's frames are painted once per iteration,
+        // so this sleep is what their first frame waits on.
+        long sleepMillis =
+                overlay.hintTransitionAnimating() || zoomManager.animating() ? 1 : 10;
         long beforeTime = System.nanoTime();
         while (true) {
             long currentTime = System.nanoTime();
-            if ((currentTime - beforeTime) / 1e6 >= 10)
+            if ((currentTime - beforeTime) / 1e6 >= sleepMillis)
                 break;
             Thread.sleep(1);
             pumpEvents();
@@ -149,6 +159,7 @@ public class WindowsPlatform implements Platform {
     @Override
     public void reset(MouseManager mouseManager, KeyboardManager keyboardManager,
                       ModeMap newModeMap,
+                      ZoomManager zoomManager,
                       List<MousePositionListener> mousePositionListeners,
                       KeyboardLayout activeKeyboardLayout) {
         ModeMap oldModeMap = this.modeMap;
@@ -161,6 +172,7 @@ public class WindowsPlatform implements Platform {
         }
         this.mouseManager = mouseManager;
         this.keyboardManager = keyboardManager;
+        this.zoomManager = zoomManager;
         this.mousePositionListeners = mousePositionListeners;
         if (keyboard.activeKeyboardLayout != null &&
             !keyboard.activeKeyboardLayout.equals(activeKeyboardLayout)) {
@@ -172,15 +184,12 @@ public class WindowsPlatform implements Platform {
         for (Mode mode : newModeMap.modes()) {
             newHintMeshConfigurations.add(mode.hintMesh());
         }
-        if (!newHintMeshConfigurations.equals(oldHintMeshConfigurations)) {
-            if (oldModeMap != null) {
-                logger.debug(
-                        "Flushing overlay cache because hint mesh configurations have changed");
-                overlay.flushCache();
-            }
-            overlay.preWarmFontStyles(newHintMeshConfigurations);
-            overlay.preWarmHintMeshWindows();
+        if (oldModeMap != null) {
+            logger.debug("Flushing overlay cache because the configuration was reloaded");
+            overlay.flushCache();
         }
+        if (!newHintMeshConfigurations.equals(oldHintMeshConfigurations))
+            overlay.preWarmFontsAndWindows(newHintMeshConfigurations);
         this.modeMap = newModeMap;
         WinDef.POINT mousePosition = mouse.findMousePosition();
         mousePositionListeners.forEach(
@@ -225,6 +234,7 @@ public class WindowsPlatform implements Platform {
         Thread mouseHookThread = new Thread(this::mouseHook);
         mouseHookThread.setName("mouse-hook");
         mouseHookThread.start();
+        addConsoleCtrlHandler();
         addJvmShutdownHook();
     }
 
@@ -248,7 +258,51 @@ public class WindowsPlatform implements Platform {
         Runtime.getRuntime().addShutdownHook(new Thread(this::shutdown));
     }
 
+    /**
+     * Closing the console window (alt+f4), Ctrl+C, and a logoff all terminate the process
+     * through Qt's and the CRT's teardown, which runs on the thread that received the event.
+     * Qt then destroys its objects off the main thread ("QObject::killTimer: Timers cannot be
+     * stopped from another thread") and can wait on a lock the terminated main thread held,
+     * until Windows kills the process seconds later. So we shut down (SetSystemCursor also
+     * outlives the process) and kill the process ourselves, before that teardown starts.
+     */
+    private void addConsoleCtrlHandler() {
+        consoleCtrlHandler = this::consoleCtrlEvent;
+        boolean registered =
+                ExtendedKernel32.INSTANCE.SetConsoleCtrlHandler(consoleCtrlHandler, true);
+        if (registered)
+            logger.trace("Registered console control handler");
+        else
+            logger.warn("Unable to register the console control handler (error " +
+                        Native.getLastError() + ")");
+    }
+
+    private boolean consoleCtrlEvent(int dwCtrlType) {
+        logger.debug("Received console control event " + dwCtrlType);
+        // The main thread does the killing: SPI_SETCURSORS (cursor restore) from this
+        // OS-created thread is unreliable. The process normally dies during the wait below.
+        killProcessRequested = true;
+        long deadlineNanos = System.nanoTime() + Duration.ofSeconds(2).toNanos();
+        while (System.nanoTime() < deadlineNanos) {
+            try {
+                Thread.sleep(5);
+            }
+            catch (InterruptedException e) {
+                break;
+            }
+        }
+        logger.warn("Main thread is not responding, killing the process from the console control handler");
+        killProcess(0);
+        return false; // Only reached if TerminateProcess failed: let the default handler proceed.
+    }
+
     private static boolean shutdown = false;
+
+    @Override
+    public void killProcess(int exitCode) {
+        shutdown();
+        Kernel32.INSTANCE.TerminateProcess(Kernel32.INSTANCE.GetCurrentProcess(), exitCode);
+    }
 
     @Override
     public void shutdown() {
@@ -645,7 +699,7 @@ public class WindowsPlatform implements Platform {
                 keysPressedInHook.add(Key.leftctrl);
         }
         if (lastKeyEvent != null && lastKeyEvent.equals(keyEvent)) {
-            logger.info("Key event ignored because it is equal to the last event: " + keyEvent);
+            logger.debug("Key event ignored because it is equal to the last event: " + keyEvent);
             lastKeyEvent = keyEvent;
             return false;
         }

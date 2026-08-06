@@ -11,7 +11,10 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -24,6 +27,8 @@ public final class HintMeshRenderer {
 
     private static final Logger logger = LoggerFactory.getLogger(HintMeshRenderer.class);
 
+    private static final long SLOW_PAINT_MS = 5;
+
     private final Map<HintMesh, PixmapAndPosition> hintMeshPixmaps = new HashMap<>();
     private final Map<HintMesh, Map<List<Key>, QRect>> hintBoxGeometriesByHintMeshKey = new HashMap<>();
     private boolean hintMeshEndAnimation;
@@ -34,6 +39,7 @@ public final class HintMeshRenderer {
      */
     private Runnable setUncachedHintMeshWindowRunnable;
     private Runnable cacheQtHintWindowIntoPixmapRunnable;
+    private boolean preWarming;
     private Runnable messagePump;
     /**
      * True when the build is running from update() (deferred), meaning we are
@@ -43,7 +49,20 @@ public final class HintMeshRenderer {
     private boolean pumpDuringHintBuild;
     private final Runnable hintMeshEndAnimationEndedCallback;
     private final Map<Screen, HintMeshWindow> hintMeshWindows = new LinkedHashMap<>(); // Ordered for topmost handling.
+    /** The live border layer per window (drawn above the cropped content so it can move). */
+    private final Map<TransparentWindow, BorderMorph> borderMorphByWindow = new HashMap<>();
+    /** The in-flight container crop and the container it animates, so a grid whose boxes cannot
+     *  morph clips its border layer in lockstep with it. */
+    private QVariantAnimation cropAnimation;
+    private long cropAnimationStartNanos;
+    private QWidget croppedContainer;
+    private final TransitionMetrics transitionMetrics = new TransitionMetrics();
     private boolean showingHintMesh;
+    /** Set when a crop that was zooming into a selected hint's box is abandoned because the incoming
+     *  grid does not continue that drill; the incoming grid then fades in instead of popping. */
+    private boolean fadeIn;
+    /** A transition resuming an interrupted one; it eases out only, so the motion does not restart. */
+    private boolean resumedTransition;
     private HintMesh currentHintMesh;
     private FadeAnimator hintMeshFadeAnimator;
     /** Creates a styled native window — the single platform primitive the renderer needs. */
@@ -57,7 +76,83 @@ public final class HintMeshRenderer {
                                  Zoom zoom,
                                  List<QVariantAnimation> animations,
                                  List<QMetaObject.AbstractSlot> animationCallbacks,
-                                 AtomicReference<HintMesh> lastHintMeshKeyReference) {
+                                 AtomicReference<HintMesh> lastHintMeshKeyReference,
+                                 AtomicBoolean lastWasMatchCrop) {
+    }
+
+    /** The current border layer and its running morph, so the next transition continues from it. */
+    private static final class BorderMorph {
+        private HintPaintLayer layer;
+        private QVariantAnimation animation;
+        private QMetaObject.AbstractSlot callback; // Kept referenced so Qt does not GC it.
+        private List<Rectangle> targets; // Each layer box's target rect, to settle to on interruption.
+    }
+
+    /** A previous grid's borders, still drawn while its content shrinks, minus where the grid that
+     *  superseded it draws its own: both colors are translucent, so drawing both on the outline they
+     *  share would add up their opacity. A drill interrupted more than once stacks several of these. */
+    private record OutgoingBorders(List<HintBox> boxes, Rectangle bounds, Rectangle covered) {
+    }
+
+    /** What one transition's crop cost. Work on the main thread drops whole frames, so the largest
+     *  gap between them, not the average frame rate, is what reads as a stutter. */
+    private static final class TransitionMetrics {
+
+        private int frameCount;
+        private long startNanos;
+        private long previousFrameNanos;
+        private long maxGapMillis;
+        private long paintMaxNanos;
+        private int durationMillis;
+        private String clipping;
+        private final StringBuilder gaps = new StringBuilder();
+
+        void started(int durationMillis, String clipping) {
+            frameCount = 0;
+            maxGapMillis = 0;
+            paintMaxNanos = 0;
+            gaps.setLength(0);
+            this.durationMillis = durationMillis;
+            this.clipping = clipping;
+            startNanos = System.nanoTime();
+            previousFrameNanos = startNanos;
+        }
+
+        void frameDrawn() {
+            long now = System.nanoTime();
+            long gapMillis = (long) ((now - previousFrameNanos) / 1e6);
+            previousFrameNanos = now;
+            frameCount++;
+            maxGapMillis = Math.max(maxGapMillis, gapMillis);
+            gaps.append(gaps.isEmpty() ? "" : ",").append(gapMillis);
+        }
+
+        /** The frame's paint; what is left of its gap is Qt's and DWM's, not ours. */
+        void painted(long nanos) {
+            paintMaxNanos = Math.max(paintMaxNanos, nanos);
+        }
+
+        void log() {
+            if (!logger.isTraceEnabled())
+                return;
+            long elapsedMillis = (long) ((System.nanoTime() - startNanos) / 1e6);
+            logger.trace("Hint transition: " + frameCount + " frames over " + elapsedMillis +
+                         "ms (" + durationMillis + "ms requested), max gap " + maxGapMillis +
+                         "ms, " + clipping + ", paint " + millis(paintMaxNanos) +
+                         "ms max, gaps " + gaps);
+        }
+
+        private static String millis(long nanos) {
+            return String.format("%.1f", nanos / 1e6);
+        }
+    }
+
+    private static Rectangle lerp(Rectangle from, Rectangle to, double t) {
+        return new Rectangle(
+                (int) Math.round(from.x() + (to.x() - from.x()) * t),
+                (int) Math.round(from.y() + (to.y() - from.y()) * t),
+                (int) Math.round(from.width() + (to.width() - from.width()) * t),
+                (int) Math.round(from.height() + (to.height() - from.height()) * t));
     }
 
     public HintMeshRenderer(Supplier<TransparentWindow> windowFactory,
@@ -82,6 +177,14 @@ public final class HintMeshRenderer {
         return showingHintMesh;
     }
 
+    public boolean transitionAnimating() {
+        for (HintMeshWindow hintMeshWindow : hintMeshWindows.values())
+            for (QVariantAnimation animation : hintMeshWindow.animations())
+                if (animation.getState() == QAbstractAnimation.State.Running)
+                    return true;
+        return false;
+    }
+
     /** The Qt windows, for the platform's magnification and capture-exclusion loops. */
     public Collection<TransparentWindow> windows() {
         List<TransparentWindow> windows = new ArrayList<>();
@@ -93,6 +196,9 @@ public final class HintMeshRenderer {
     /** Runs one unit of deferred work per frame: the build this frame, the pixmap cache the
      *  next. The platform overlay drives this once per frame. */
     public void runPendingWork() {
+        advanceCropAnimationToFirstFrame();
+        if (hintMeshFadeAnimator != null)
+            hintMeshFadeAnimator.advanceToFirstFrame();
         if (setUncachedHintMeshWindowRunnable != null) {
             pumpDuringHintBuild = true;
             setUncachedHintMeshWindowRunnable.run();
@@ -118,13 +224,34 @@ public final class HintMeshRenderer {
         for (PixmapAndPosition pixmapAndPosition : hintMeshPixmaps.values())
             pixmapAndPosition.pixmap().dispose();
         hintMeshPixmaps.clear();
+        for (Map<List<Key>, QRect> hintBoxGeometries : hintBoxGeometriesByHintMeshKey.values())
+            for (QRect hintBoxGeometry : hintBoxGeometries.values())
+                hintBoxGeometry.dispose();
         hintBoxGeometriesByHintMeshKey.clear();
         for (HintMeshWindow hintMeshWindow : hintMeshWindows.values())
             hintMeshWindow.lastHintMeshKeyReference().set(null);
+        HintLabel.clearOutlineCache();
+        QtHintFont.clearCaches();
+        QtColorUtil.clearCaches();
+    }
+
+    public void preWarmHintMesh(HintMesh hintMesh, Zoom zoom, Set<Screen> screens) {
+        if (!hintMesh.visible() || hintMesh.hints().isEmpty())
+            return;
+        preWarming = true;
+        try {
+            createOrUpdateHintMeshWindows(hintMesh, zoom, screens);
+            runPendingWork();
+        }
+        finally {
+            preWarming = false;
+        }
+        for (HintMeshWindow hintMeshWindow : hintMeshWindows.values())
+            hintMeshWindow.hints().clear();
     }
 
     public boolean setHintMesh(HintMesh hintMesh, Zoom zoom, boolean hintMatch,
-                               Set<Screen> screens) {
+                               boolean allowFade, Set<Screen> screens) {
         boolean nonMatchShown = false;
         Objects.requireNonNull(hintMesh);
         if (!hintMesh.visible()) {
@@ -133,6 +260,7 @@ public final class HintMeshRenderer {
         }
         if (showingHintMesh && currentHintMesh != null && currentHintMesh.equals(hintMesh))
             return false;
+        fadeIn = false;
         boolean wasShowing = showingHintMesh;
         // If re-showing during a fade-out, cancel the fade-out.
         if (hintMeshFadeAnimator != null && hintMeshFadeAnimator.isFadingOut()) {
@@ -162,7 +290,7 @@ public final class HintMeshRenderer {
         currentHintMesh = hintMesh;
         createOrUpdateHintMeshWindows(currentHintMesh, zoom, screens);
         showingHintMesh = true;
-        if (!wasShowing && !hintMeshWindows.isEmpty()) {
+        if (allowFade && (!wasShowing || fadeIn) && !hintMeshWindows.isEmpty()) {
             // Resolve fade settings from first screen's style.
             Map.Entry<Screen, HintMeshWindow> firstEntry =
                     hintMeshWindows.entrySet().iterator().next();
@@ -213,6 +341,10 @@ public final class HintMeshRenderer {
             }
             hintMeshWindow.animations().clear();
             hintMeshWindow.animationCallbacks().clear();
+            cropAnimation = null;
+            BorderMorph lineMorph = borderMorphByWindow.remove(hintMeshWindow.window());
+            if (lineMorph != null)
+                stopBorderMorph(lineMorph);
             hintMeshWindow.window().setBackground(null, null);
             hintMeshWindow.window().hideChildren();
             hintMeshWindow.window().repaint();
@@ -227,13 +359,7 @@ public final class HintMeshRenderer {
         if (hintsByScreen.isEmpty() && hintMesh.backgroundArea() != null) {
             Rectangle backgroundArea = hintMesh.backgroundArea();
             for (Screen screen : screens) {
-                Rectangle screenRectangle = screen.rectangle();
-                boolean intersects =
-                        screenRectangle.x() < backgroundArea.x() + backgroundArea.width() &&
-                        backgroundArea.x() < screenRectangle.x() + screenRectangle.width() &&
-                        screenRectangle.y() < backgroundArea.y() + backgroundArea.height() &&
-                        backgroundArea.y() < screenRectangle.y() + screenRectangle.height();
-                if (intersects)
+                if (!screen.rectangle().intersection(backgroundArea).isEmpty())
                     hintsByScreen.put(screen, List.of());
             }
         }
@@ -260,7 +386,8 @@ public final class HintMeshRenderer {
                 HintMeshWindow hintMeshWindow = new HintMeshWindow(existingWindow.window(),
                         hintsInScreen, zoom, existingWindow.animations(),
                         existingWindow.animationCallbacks(),
-                        existingWindow.lastHintMeshKeyReference());
+                        existingWindow.lastHintMeshKeyReference(),
+                        existingWindow.lastWasMatchCrop());
                 boolean zoomChanged = existingWindow.zoom() == null || !existingWindow.zoom().equals(zoom);
                 hintMeshWindows.put(screen, hintMeshWindow);
 //                TransparentWindow window = existingWindow.window;
@@ -311,7 +438,8 @@ public final class HintMeshRenderer {
         window.move(screen.rectangle().x(), screen.rectangle().y());
         window.resize(screen.rectangle().width(), screen.rectangle().height());
         return new HintMeshWindow(window, hints, zoom,
-                new ArrayList<>(), new ArrayList<>(), new AtomicReference<>());
+                new ArrayList<>(), new ArrayList<>(), new AtomicReference<>(),
+                new AtomicBoolean());
     }
 
     public void preWarmHintMeshWindows(Set<Screen> screens) {
@@ -319,14 +447,23 @@ public final class HintMeshRenderer {
         for (Screen screen : screens) {
             if (hintMeshWindows.containsKey(screen))
                 continue;
-            hintMeshWindows.put(screen, createHintMeshWindow(screen, new ArrayList<>(), null));
+            HintMeshWindow hintMeshWindow =
+                    createHintMeshWindow(screen, new ArrayList<>(), null);
+            // A screen-sized translucent window costs Qt its native surface on the first show,
+            // which the first hints would otherwise pay. It holds nothing to display yet.
+            hintMeshWindow.window.show();
+            hintMeshWindow.window.hide();
+            hintMeshWindows.put(screen, hintMeshWindow);
         }
-        logger.info("Pre-warmed hint mesh windows for " + screens.size() +
+        logger.debug("Pre-warmed hint mesh windows for " + screens.size() +
                 " screens in " + (long) ((System.nanoTime() - before) / 1e6) + "ms");
     }
 
     private class ClearBackgroundQLabel extends QLabel {
         private QColor clearColor = new QColor(0, 0, 0, 0);
+        /** Crop region, clipped in paintEvent instead of via setMask (which recomposites the whole
+         *  window). Null paints the full pixmap. */
+        private QRect crop;
 
         void setClearColor(QColor clearColor) {
             if (this.clearColor != null)
@@ -334,8 +471,56 @@ public final class HintMeshRenderer {
             this.clearColor = clearColor;
         }
 
+        boolean cropCapable() {
+            return pixmap() != null && !pixmap().isNull();
+        }
+
+        /** Crops to {@code r}, scheduling a paint of the band between the old and new crop (the whole
+         *  label on the first crop, to clear any full paint before it). Uses update(), not repaint():
+         *  repaint() flushes immediately, so a container's CompositionMode_Clear would reach the
+         *  screen before the border layer repaints on top, blanking the border lines for a frame.
+         *  update() coalesces the container and border paints into one composite (border on top). */
+        void setCrop(QRect r) {
+            QRect newCrop = new QRect(r);
+            QRect dirty = crop != null ? newCrop.united(crop) : rect();
+            if (crop != null)
+                crop.dispose();
+            crop = newCrop;
+            update(dirty);
+            dirty.dispose();
+        }
+
+        /** Drops the crop so the full pixmap shows again. */
+        void clearCrop() {
+            if (crop == null)
+                return;
+            crop.dispose();
+            crop = null;
+            repaint();
+        }
+
         @Override
         protected void paintEvent(QPaintEvent event) {
+            long before = System.nanoTime();
+            paint(event);
+            transitionMetrics.painted(System.nanoTime() - before);
+        }
+
+        private void paint(QPaintEvent event) {
+            if (crop != null) {
+                QPainter painter = new QPainter(this);
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Clear);
+                painter.fillRect(event.rect(), clearColor);
+                QRect drawRegion = crop.intersected(event.rect());
+                if (!drawRegion.isEmpty()) {
+                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver);
+                    painter.drawPixmap(drawRegion, pixmap(), drawRegion);
+                }
+                drawRegion.dispose();
+                painter.end();
+                painter.dispose();
+                return;
+            }
             QPainter painter = new QPainter(this);
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source);
             // Clear what's behind (when we're drawing the old container behind).
@@ -359,55 +544,110 @@ public final class HintMeshRenderer {
                                           HintMesh hintMesh, double screenScale,
                                           HintMeshStyle style,
                                           boolean zoomChanged,
-                                          PixmapAndPosition forcedPixmapAndPosition) {
+                                          PixmapAndPosition matchBoxPixmap) {
         setUncachedHintMeshWindowRunnable = null;
         cacheQtHintWindowIntoPixmapRunnable = null;
-        int transitionAnimationCurrentTime =
+        TransparentWindow window = hintMeshWindow.window;
+        // A match crop zooms into a just-typed hint's box (animateHintMatch seeds it with that box's
+        // screenshot); it plus the content render that follows form a drill. Was this render one, or the last?
+        boolean matchCropBefore = hintMeshWindow.lastWasMatchCrop.get();
+        boolean matchCropNow = matchBoxPixmap != null;
+        hintMeshWindow.lastWasMatchCrop.set(matchCropNow);
+        // The new animation inherits the interrupted one's velocity by finishing in the time that one
+        // had left (its own remaining duration, which is already shortened if it too was interrupted).
+        Duration transitionAnimationDuration =
                 hintMeshWindow.animations.stream()
                                          .filter(animation -> animation.getState() ==
                                                               QAbstractAnimation.State.Running)
-                                         .map(QAbstractAnimation::getCurrentTime)
+                                         .map(animation -> Duration.ofMillis(Math.max(1,
+                                                 animation.getDuration() - animation.getCurrentTime())))
                                          .findFirst()
-                                         .orElse(0);
-        TransparentWindow window = hintMeshWindow.window;
-        for (QVariantAnimation animation : hintMeshWindow.animations) {
-            if (window.children().size() < 2)
-                continue;
+                                         .orElse(style.transitionAnimationDuration());
+        boolean cropAnimating = hintMeshWindow.animations.stream()
+                .anyMatch(animation -> animation.getState() == QAbstractAnimation.State.Running);
+        for (QVariantAnimation animation : hintMeshWindow.animations)
             animation.stop();
-            QWidget veryOldContainer = (QWidget) window.children().getFirst();
-            // oldContainer is the container we were animating to (but a new container replaced it).
-            QWidget oldContainer = (QWidget) window.children().getLast();
-            veryOldContainer.setParent(null);
-            oldContainer.setParent(null);
-            QWidget mergedContainer = new QWidget(window);
-            QRect veryOldGeom = veryOldContainer.geometry();
-            QRect oldGeom = oldContainer.geometry();
-            int mergedContainerX = Math.min(veryOldGeom.x(), oldGeom.x());
-            int mergedContainerY = Math.min(veryOldGeom.y(), oldGeom.y());
-            mergedContainer.setGeometry(
-                    mergedContainerX,
-                    mergedContainerY,
-                    Math.max(veryOldGeom.right(), oldGeom.right()) - mergedContainerX,
-                    Math.max(veryOldGeom.bottom(), oldGeom.bottom()) - mergedContainerY
-            );
-            veryOldGeom.dispose();
-            oldGeom.dispose();
-            veryOldContainer.move(veryOldContainer.x() - mergedContainerX, veryOldContainer.y() - mergedContainerY);
-            oldContainer.move(oldContainer.x() - mergedContainerX, oldContainer.y() - mergedContainerY);
-            veryOldContainer.setParent(mergedContainer);
-            oldContainer.setParent(mergedContainer);
-            mergedContainer.show();
+        List<QWidget> interruptedContainers = containers(window);
+        // A drill continues from the current extent toward a same-sized or contained target. A prefix
+        // select/deselect continues whenever the new mesh nests with the target either way (growing back
+        // out or shrinking back in). A same-sized change (recolor, fresh grid) resolves instantly, unless
+        // a crop is still animating — then it continues too, so a mid-crop recolor is not cut short.
+        boolean partOfDrill = matchCropBefore || matchCropNow;
+        boolean coversTarget = coversInProgressTarget(hintMeshWindow, hintMesh, interruptedContainers);
+        boolean targetContainsNew = targetContainsNewMesh(hintMeshWindow, hintMesh, interruptedContainers);
+        boolean newContainsTarget = newMeshContainsTarget(hintMeshWindow, hintMesh, interruptedContainers);
+        boolean continueFromCurrentExtent = partOfDrill
+                ? coversTarget || targetContainsNew
+                : showingHintMesh && (newContainsTarget || targetContainsNew) && (!coversTarget || cropAnimating);
+        resumedTransition = continueFromCurrentExtent;
+        if (matchCropBefore && !continueFromCurrentExtent) {
+            // Fresh grid after a match crop (different target): drop the crop and its morph so the new
+            // mesh fades in instead of morphing from the selected cell.
+            for (QWidget container : interruptedContainers) {
+                container.setParent(null);
+                disposeWidget(container);
+            }
+            BorderMorph morph = borderMorphByWindow.get(window);
+            if (morph != null)
+                stopBorderMorph(morph);
+            fadeIn = true;
+        }
+        else if (continueFromCurrentExtent) {
+            // Consolidate multiple old containers (a mid-drill interruption) into one at their union
+            // visible extent, so the next transition has a single "old" to grow/shrink from. A lone
+            // container is left as is, keeping its clip-capable pixmap.
+            if (interruptedContainers.size() >= 2) {
+                int mergedX = Integer.MAX_VALUE, mergedY = Integer.MAX_VALUE;
+                int mergedRight = Integer.MIN_VALUE, mergedBottom = Integer.MIN_VALUE;
+                for (QWidget container : interruptedContainers) {
+                    container.setParent(null);
+                    QRect visible = visibleRect(container);
+                    mergedX = Math.min(mergedX, visible.x());
+                    mergedY = Math.min(mergedY, visible.y());
+                    mergedRight = Math.max(mergedRight, visible.x() + visible.width());
+                    mergedBottom = Math.max(mergedBottom, visible.y() + visible.height());
+                    visible.dispose();
+                }
+                QWidget mergedContainer = new QWidget(window);
+                mergedContainer.setGeometry(mergedX, mergedY,
+                        mergedRight - mergedX, mergedBottom - mergedY);
+                for (QWidget container : interruptedContainers) {
+                    container.move(container.x() - mergedX, container.y() - mergedY);
+                    container.setParent(mergedContainer);
+                }
+                mergedContainer.show();
+            }
+        }
+        else {
+            // Insta-finish: keep the newest container fully shown at its target, drop the rest.
+            for (int i = 0; i < interruptedContainers.size() - 1; i++) {
+                interruptedContainers.get(i).setParent(null);
+                disposeWidget(interruptedContainers.get(i));
+            }
+            if (!interruptedContainers.isEmpty()) {
+                QWidget lastContainer = interruptedContainers.getLast();
+                if (lastContainer instanceof ClearBackgroundQLabel label && label.cropCapable())
+                    label.clearCrop();
+                else
+                    lastContainer.clearMask();
+            }
+            // Settle the border morph to its target too, so the boxes start the reversal from where
+            // the crop does.
+            BorderMorph morph = borderMorphByWindow.get(window);
+            if (morph != null && morph.layer != null && morph.targets != null)
+                for (int i = 0; i < morph.layer.boxes.size(); i++)
+                    morph.layer.boxes.get(i).setGeometry(morph.targets.get(i));
         }
         for (QVariantAnimation animation : hintMeshWindow.animations)
             animation.dispose();
         hintMeshWindow.animations.clear();
         hintMeshWindow.animationCallbacks.clear();
+        cropAnimation = null;
         // When QT_ENABLE_HIGHDPI_SCALING is not 0 (e.g. Linux/macOS), then
         // devicePixelRatio will be the screen's scale.
         double qtScaleFactor = QApplication.primaryScreen().devicePixelRatio();
-        QWidget oldContainer =
-                window.children().isEmpty() ? null :
-                        (QWidget) window.children().getFirst();
+        List<QWidget> oldContainers = containers(window);
+        QWidget oldContainer = oldContainers.isEmpty() ? null : oldContainers.getFirst();
         boolean oldContainerHidden = oldContainer == null || oldContainer.isHidden();
         window.clearWindow();
         // Compute background color for both the window and the container clear.
@@ -446,20 +686,20 @@ public final class HintMeshRenderer {
             window.show();
             return;
         }
-        HintMesh hintMeshKey = forcedPixmapAndPosition != null ? null :
+        HintMesh hintMeshKey = matchBoxPixmap != null ? null :
                 new HintMesh.HintMeshBuilder(hintMesh)
                         .hints(trimmedHints(hintMeshWindow.hints(),
                                 hintMesh.selectedKeySequence()))
                         .build();
         hintMeshWindow.lastHintMeshKeyReference.set(hintMeshKey); // Will be used by animateHintMatch.
         PixmapAndPosition pixmapAndPosition =
-                forcedPixmapAndPosition != null ? forcedPixmapAndPosition :
+                matchBoxPixmap != null ? matchBoxPixmap :
                         hintMeshPixmaps.get(hintMeshKey);
         boolean isHintGrid = hintMeshWindow.hints().getFirst().cellWidth() != -1;
         QWidget newContainer;
         if (pixmapAndPosition != null) {
-            logger.trace("Using cached pixmap " + pixmapAndPosition);
-            QLabel pixmapLabel = new ClearBackgroundQLabel();
+            logger.trace("Using cached hint mesh pixmap " + pixmapAndPosition);
+            ClearBackgroundQLabel pixmapLabel = new ClearBackgroundQLabel();
             pixmapLabel.setPixmap(pixmapAndPosition.pixmap);
             Hint originalFirstHint = pixmapAndPosition.originalHintMesh.hints().getFirst();
             int originalWindowX = pixmapAndPosition.windowX;
@@ -471,11 +711,16 @@ public final class HintMeshRenderer {
                     pixmapAndPosition.y() + (int) Math.round(newFirstHint.centerY() - window.y() - (originalFirstHint.centerY() - originalWindowY)),
                     pixmapAndPosition.pixmap().width(), pixmapAndPosition.pixmap().height());
             newContainer = pixmapLabel;
-            transitionHintContainers(
-                    style.transitionAnimationEnabled() && isHintGrid && !oldContainerHidden && !zoomChanged,
-                    oldContainer, newContainer,
-                    window, hintMeshWindow,
-                    style.transitionAnimationDuration(), transitionAnimationCurrentTime);
+            boolean animateTransition = style.transitionAnimationEnabled() && isHintGrid && !oldContainerHidden && !zoomChanged;
+            transitionHintContainers(animateTransition, oldContainer, newContainer,
+                    window, hintMeshWindow, transitionAnimationDuration);
+            if (pixmapAndPosition.boxes() != null)
+                morphBorders(window, hintMeshWindow, pixmapLabel, pixmapAndPosition.boxes(), animateTransition,
+                        transitionAnimationDuration);
+            else
+                // A match crop carries no boxes, so morphBorders is skipped; clip the old border
+                // layer in lockstep so the starting grid's borders shrink into the selected box too.
+                clipMatchCropBorderLayer(window, hintMeshWindow);
         }
         else {
             // Uses ClearBackgroundQLabel because when in the mergedContainer,
@@ -488,26 +733,32 @@ public final class HintMeshRenderer {
             setUncachedHintMeshWindowRunnable =
                     () -> {
                         long before = System.nanoTime();
-                        Map<List<Key>, QRect> hintBoxGeometries =
-                                setUncachedHintMeshWindow(hintMeshWindow, hintMesh,
-                                        screenScale,
-                                        style, qtScaleFactor,
-                                        container
-                                );
-                        logger.debug("Built hint mesh window in " + (long) ((System.nanoTime() - before) / 1e6) + "ms");
-                        hintBoxGeometriesByHintMeshKey.put(hintMeshKey,
-                                hintBoxGeometries);
-                        transitionHintContainers(
-                                style.transitionAnimationEnabled() && isHintGrid && !oldContainerHidden && !zoomChanged,
+                        List<HintBox> boxes =
+                                setUncachedHintMeshWindow(hintMeshWindow, hintMeshKey, hintMesh,
+                                        screenScale, style, qtScaleFactor, container);
+                        if (!preWarming)
+                            logger.debug("Built hint mesh window in " +
+                                    (long) ((System.nanoTime() - before) / 1e6) + "ms");
+                        if (preWarming) {
+                            cacheQtHintWindowIntoPixmap(window, container, hintMeshKey, hintMesh,
+                                    boxes);
+                            container.setParent(null);
+                            disposeWidget(container);
+                            return;
+                        }
+                        boolean animateTransition = style.transitionAnimationEnabled() && isHintGrid && !oldContainerHidden && !zoomChanged;
+                        transitionHintContainers(animateTransition,
                                 oldContainer, newContainer,
-                                window, hintMeshWindow,
-                                style.transitionAnimationDuration(), transitionAnimationCurrentTime);
+                                window, hintMeshWindow, transitionAnimationDuration);
+                        // Borders are drawn on the layer morphBorders builds, so non-grid hints
+                        // (which never animate or cache) still need it created.
+                        morphBorders(window, hintMeshWindow, container, boxes, animateTransition,
+                                transitionAnimationDuration);
                         if (isHintGrid) {
-                            // Defer the pixmap cache grab to the next frame so the hint mesh
-                            // is shown immediately. The grab is expensive (~370ms at 4K) but
-                            // only needed for caching subsequent renders.
+                            // Defer the pixmap cache grab to the next frame so the hint mesh is shown
+                            // immediately; the grab is expensive (~90ms at 4K when cold).
                             cacheQtHintWindowIntoPixmapRunnable = () ->
-                                cacheQtHintWindowIntoPixmap(window, container, hintMeshKey, hintMesh);
+                                cacheQtHintWindowIntoPixmap(window, container, hintMeshKey, hintMesh, boxes);
                         }
                     };
             // Run immediately when hints are already visible (to avoid a
@@ -527,10 +778,11 @@ public final class HintMeshRenderer {
     private void transitionHintContainers(boolean animateTransition, QWidget oldContainer,
                                                  QWidget newContainer, TransparentWindow window,
                                                  HintMeshWindow hintMeshWindow,
-                                                 Duration animationDuration,
-                                                 int animationCurrentTime) {
+                                                 Duration animationDuration) {
         // TODO Should use .geometry() instead of .rect() which is relative to the widget
         //  itself, where geometry() is relative to the parent.
+        cropAnimation = null;
+        croppedContainer = null;
         if (oldContainer != null) {
             QRect oldRect = oldContainer.rect();
             QRect newRect = newContainer.rect();
@@ -541,68 +793,90 @@ public final class HintMeshRenderer {
             QRect paddedNew = paddedRect(newRect);
             boolean newContainsOld = paddedNew.contains(oldRect);
             paddedNew.dispose();
+            // A crop leaves the container its full size, so a same-sized change (a recolor) lands on
+            // the instant swap below even mid-crop. The new container continues the crop instead, from
+            // what is visible of the old one, so the change does not cut a growing crop short.
+            QRect oldVisibleRect = visibleRect(oldContainer);
+            boolean continueCropIntoNew = containersEqual
+                                          && (oldVisibleRect.width() < oldRect.width()
+                                              || oldVisibleRect.height() < oldRect.height());
+            oldVisibleRect.dispose();
             oldRect.dispose();
             newRect.dispose();
-            if (animateTransition && oldContainsNew) {
+            if (animateTransition && oldContainsNew && !continueCropIntoNew) {
                 // Shrink old container until it reaches the position and size of new.
                 oldContainer.setParent(window);
                 oldContainer.show();
                 newContainer.setParent(window);
                 newContainer.show();
-                QRect beginRect =
-                        new QRect(0, 0,
-                                oldContainer.width(),
-                                oldContainer.height());
-                QRect endRect =
-                        new QRect(newContainer.x() - oldContainer.x(),
-                                newContainer.y() - oldContainer.y(),
-                                newContainer.width(),
-                                newContainer.height());
-                QVariantAnimation animation =
-                        hintContainerAnimation(beginRect, endRect, animationDuration);
-                beginRect.dispose();
-                HintContainerAnimationChanged animationChanged = new HintContainerAnimationChanged(
-                        oldContainer);
-                animation.valueChanged.connect(animationChanged);
-                HintContainerAnimationFinished animationFinished =
-                        new HintContainerAnimationFinished(oldContainer, oldContainer,
-                                endRect, this);
-                animation.finished.connect(animationFinished);
-                // It may be necessary to save those instances somewhere (HintMeshWindow),
-                // because they could get GC'd while they are still used by Qt (?).
-                // Same for HintContainerAnimationFinished.
-                hintMeshWindow.animations.add(animation);
-                hintMeshWindow.animationCallbacks.add(animationChanged);
-                hintMeshWindow.animationCallbacks.add(animationFinished);
-                if (containersEqual)
-                    // Screen selection hint end.
-                    animationFinished.invoke();
+                if (containersEqual) {
+                    // Same-size swap (a color change, or a screen-selection hint end): the new
+                    // container is already on top. Keep the old one beneath it until it is deleted
+                    // (no detach), so it backs a still-painting uncached container instead of leaving
+                    // a blank frame.
+                    disposeWidget(oldContainer);
+                    hintContainerAnimationEnded();
+                }
                 else {
-                    animation.start();
-                    animation.setCurrentTime(animationCurrentTime);
+                    // Start from the old container's visible (cropped) extent, not its full geometry,
+                    // so a shrink that continues an interrupted crop resumes from where it is.
+                    QRect oldVisible = visibleRect(oldContainer);
+                    QRect beginRect =
+                            new QRect(oldVisible.x() - oldContainer.x(),
+                                    oldVisible.y() - oldContainer.y(),
+                                    oldVisible.width(),
+                                    oldVisible.height());
+                    oldVisible.dispose();
+                    QRect endRect =
+                            new QRect(newContainer.x() - oldContainer.x(),
+                                    newContainer.y() - oldContainer.y(),
+                                    newContainer.width(),
+                                    newContainer.height());
+                    cropOrMask(oldContainer, beginRect);
+                    QVariantAnimation animation =
+                            hintContainerAnimation(beginRect, endRect, animationDuration);
+                    beginRect.dispose();
+                    HintContainerAnimationChanged animationChanged = new HintContainerAnimationChanged(
+                            oldContainer, this);
+                    animation.valueChanged.connect(animationChanged);
+                    HintContainerAnimationFinished animationFinished =
+                            new HintContainerAnimationFinished(oldContainer, oldContainer,
+                                    endRect, this);
+                    animation.finished.connect(animationFinished);
+                    // It may be necessary to save those instances somewhere (HintMeshWindow),
+                    // because they could get GC'd while they are still used by Qt (?).
+                    // Same for HintContainerAnimationFinished.
+                    hintMeshWindow.animations.add(animation);
+                    hintMeshWindow.animationCallbacks.add(animationChanged);
+                    hintMeshWindow.animationCallbacks.add(animationFinished);
+                    cropAnimation = animation;
+                    croppedContainer = oldContainer;
+                    startCropAnimation(animation, oldContainer);
                 }
             }
-            else if (animateTransition && newContainsOld) {
+            else if (animateTransition && (newContainsOld || continueCropIntoNew)) {
                 // Initially show new container with the position and size of old.
                 // Then grow new container until it reaches its final position and size.
                 newContainer.setParent(window);
                 newContainer.show();
+                // Start from the old container's visible (cropped) extent, not its full geometry, so a
+                // mid-animation reversal grows from where it is instead of snapping.
+                QRect oldVisible = visibleRect(oldContainer);
                 QRect beginRect =
-                        new QRect(oldContainer.x() - newContainer.x(),
-                                oldContainer.y() - newContainer.y(),
-                                oldContainer.width(),
-                                oldContainer.height());
+                        new QRect(oldVisible.x() - newContainer.x(),
+                                oldVisible.y() - newContainer.y(),
+                                oldVisible.width(),
+                                oldVisible.height());
+                oldVisible.dispose();
                 QRect endRect =
                         new QRect(0, 0,
                                 newContainer.width(), newContainer.height());
-                QRegion beginRegion = new QRegion(beginRect);
-                newContainer.setMask(beginRegion);
-                beginRegion.dispose();
+                cropOrMask(newContainer, beginRect);
                 QVariantAnimation animation = hintContainerAnimation(beginRect, endRect,
                         animationDuration);
                 beginRect.dispose();
                 HintContainerAnimationChanged animationChanged =
-                        new HintContainerAnimationChanged(newContainer);
+                        new HintContainerAnimationChanged(newContainer, this);
                 animation.valueChanged.connect(animationChanged);
                 HintContainerAnimationFinished animationFinished =
                         new HintContainerAnimationFinished(null, newContainer,
@@ -611,14 +885,15 @@ public final class HintMeshRenderer {
                 hintMeshWindow.animations.add(animation);
                 hintMeshWindow.animationCallbacks.add(animationChanged);
                 hintMeshWindow.animationCallbacks.add(animationFinished);
-                animation.start();
-                animation.setCurrentTime(animationCurrentTime);
+                cropAnimation = animation;
+                croppedContainer = newContainer;
+                startCropAnimation(animation, newContainer);
                 oldContainer.setParent(null);
-                oldContainer.disposeLater();
+                disposeWidget(oldContainer);
             }
             else {
                 oldContainer.setParent(null);
-                oldContainer.disposeLater();
+                disposeWidget(oldContainer);
                 newContainer.setParent(window);
                 newContainer.show();
                 hintContainerAnimationEnded();
@@ -629,6 +904,262 @@ public final class HintMeshRenderer {
             newContainer.show();
         }
         window.show();
+    }
+
+    /** Draws the new grid's borders on a live layer above the cropped content. If the boxes map to the
+     *  old grid's and move, it morphs them there; otherwise it clips the layer in lockstep with the crop. */
+    private void morphBorders(TransparentWindow window, HintMeshWindow hintMeshWindow,
+                            QWidget contentContainer,
+                            List<HintBox> newBoxes, boolean animateTransition, Duration duration) {
+        BorderMorph morph = borderMorphByWindow.computeIfAbsent(window, w -> new BorderMorph());
+        QRect containerGeometry = contentContainer.geometry();
+        int originX = containerGeometry.x(), originY = containerGeometry.y();
+        containerGeometry.dispose();
+        // Where each old border sits now (window coords), so its box resumes from there without a jump.
+        Map<List<Key>, Rectangle> startByKey = new HashMap<>();
+        if (animateTransition && morph.layer != null)
+            for (HintBox oldBox : morph.layer.boxes)
+                startByKey.put(oldBox.hint.keySequence(), oldBox.rectangle());
+        int boxCount = newBoxes.size();
+        List<Rectangle> starts = new ArrayList<>(boxCount);
+        List<Rectangle> targets = new ArrayList<>(boxCount);
+        boolean boxesMove = false;
+        for (HintBox box : newBoxes) {
+            Rectangle target = new Rectangle(box.x() + originX, box.y() + originY, box.width(), box.height());
+            Rectangle start = startByKey.getOrDefault(box.hint.keySequence(), target);
+            targets.add(target);
+            starts.add(start);
+            boxesMove |= !start.equals(target);
+        }
+        // The boxes cannot morph (no matching old borders, or none moved): the borders follow their
+        // content instead, clipped to the crop the way their content is.
+        boolean growCrop = cropAnimation != null && croppedContainer == contentContainer;
+        List<OutgoingBorders> outgoing = List.of();
+        if (!boxesMove && cropAnimation != null && !growCrop && morph.layer != null) {
+            // Carry over the borders of every grid whose content is still shrinking, dropping the ones
+            // this grid covers: it draws their area itself now, and backing out of a drill returns to a
+            // grid that is in the list, whose borders would then be drawn twice.
+            Rectangle newBounds = Rectangle.union(targets);
+            Rectangle previousBounds = Rectangle.union(morph.targets);
+            outgoing = new ArrayList<>();
+            for (OutgoingBorders previous : morph.layer.outgoing)
+                if (!newBounds.contains(previous.bounds()))
+                    outgoing.add(previous);
+            if (!newBounds.contains(previousBounds))
+                outgoing.add(new OutgoingBorders(morph.layer.boxes, previousBounds, newBounds));
+        }
+        boolean lockstepCrop =
+                !boxesMove && cropAnimation != null && (growCrop || !outgoing.isEmpty());
+        stopBorderMorph(morph);
+        // The layer animates its own copies, so the container's boxes keep their layout geometry.
+        List<HintBox> borderBoxes = new ArrayList<>(boxCount);
+        for (int i = 0; i < boxCount; i++) {
+            HintBox copy = new HintBox(newBoxes.get(i));
+            copy.setGeometry(boxesMove ? starts.get(i) : targets.get(i));
+            borderBoxes.add(copy);
+        }
+        HintPaintLayer layer = new HintPaintLayer(window, borderBoxes, List.of(), HintBox::paintBorder);
+        layer.setGeometry(0, 0, window.width(), window.height());
+        layer.raise();
+        layer.show();
+        morph.layer = layer;
+        morph.targets = targets;
+        window.show();
+        if (lockstepCrop) {
+            QMetaObject.Slot0 finish;
+            if (growCrop) {
+                followContentCrop(layer::setCrop, hintMeshWindow);
+                finish = layer::clearCrop;
+            }
+            else {
+                layer.setOutgoing(outgoing);
+                followContentCrop(layer::setOutgoingCrop, hintMeshWindow);
+                finish = () -> layer.setOutgoing(List.of());
+            }
+            cropAnimation.finished.connect(finish);
+            hintMeshWindow.animationCallbacks.add(finish);
+            return;
+        }
+        if (!boxesMove)
+            return;
+        // Region the borders travel through, so each frame repaints only that area.
+        List<Rectangle> startsAndTargets = new ArrayList<>(starts);
+        startsAndTargets.addAll(targets);
+        Rectangle dirty = Rectangle.union(startsAndTargets);
+        QVariantAnimation animation = new QVariantAnimation();
+        // Same duration as the crop, so the morph stays in lockstep with it.
+        animation.setDuration(Math.max(1, (int) duration.toMillis()));
+        animation.setStartValue(0d);
+        animation.setEndValue(1d);
+        animation.setEasingCurve(resumedTransition ? QEasingCurve.Type.OutQuad :
+                QEasingCurve.Type.InOutQuad);
+        QMetaObject.Slot1<Object> callback = value -> {
+            double progress = (Double) value;
+            for (int i = 0; i < boxCount; i++)
+                borderBoxes.get(i).setGeometry(lerp(starts.get(i), targets.get(i), progress));
+            layer.update(dirty.x(), dirty.y(), dirty.width(), dirty.height());
+        };
+        animation.valueChanged.connect(callback);
+        morph.animation = animation;
+        morph.callback = callback;
+        animation.start();
+    }
+
+    /** Hands the cropped container's visible region, in window coordinates, to {@code clip} each frame.
+     *  Read from the container, not rebuilt from the animation's rects, so the borders clip to exactly
+     *  what their content shows even when the crop animates a container consolidated from an
+     *  interrupted drill, whose extent and position are not the grid's. The container is cropped first,
+     *  its animation callback being connected first. */
+    private void followContentCrop(Consumer<QRect> clip, HintMeshWindow hintMeshWindow) {
+        QWidget container = croppedContainer;
+        Runnable clipToVisible = () -> {
+            QRect visible = visibleRect(container);
+            clip.accept(visible);
+            visible.dispose();
+        };
+        clipToVisible.run();
+        QMetaObject.Slot1<Object> follow = value -> clipToVisible.run();
+        cropAnimation.valueChanged.connect(follow);
+        hintMeshWindow.animationCallbacks.add(follow);
+    }
+
+    /** A match crop skips morphBorders, so re-attach the (clearWindow-detached) border layer and clip
+     *  it to the crop here, else the starting grid's borders vanish instead of shrinking into the
+     *  selected box. hideHintMesh drops the layer when the crop ends. */
+    private void clipMatchCropBorderLayer(TransparentWindow window, HintMeshWindow hintMeshWindow) {
+        BorderMorph morph = borderMorphByWindow.get(window);
+        if (morph == null || morph.layer == null || cropAnimation == null)
+            return;
+        morph.layer.setParent(window);
+        morph.layer.raise();
+        morph.layer.show();
+        // A transition interrupted by the match leaves the previous grids' borders still shrinking:
+        // they follow this crop too, so they keep shrinking into the selected box instead of vanishing.
+        followContentCrop(morph.layer::clipAll, hintMeshWindow);
+    }
+
+    private void stopBorderMorph(BorderMorph morph) {
+        if (morph.animation != null) {
+            morph.animation.stop();
+            morph.animation.disposeLater();
+            morph.animation = null;
+        }
+        morph.callback = null;
+        if (morph.layer != null) {
+            morph.layer.setParent(null);
+            disposeWidget(morph.layer);
+            morph.layer = null;
+        }
+    }
+
+    /** Window children that hold rendered content — everything but the live border layer. */
+    /** A shadow pixmap is a screen sized buffer that its widget does not own, so destroying
+     *  the widget leaves it behind. */
+    private static void disposeWidget(QWidget widget) {
+        if (widget instanceof HintPaintLayer layer)
+            layer.disposeShadowPixmap();
+        for (HintPaintLayer layer : widget.findChildren(HintPaintLayer.class))
+            layer.disposeShadowPixmap();
+        widget.disposeLater();
+    }
+
+    private List<QWidget> containers(TransparentWindow window) {
+        List<QWidget> result = new ArrayList<>();
+        for (QObject child : window.children())
+            if (child instanceof QWidget widget && !(widget instanceof HintPaintLayer))
+                result.add(widget);
+        return result;
+    }
+
+    /** Whether the incoming mesh covers about the same extent as the in-progress crop's target (its
+     *  newest container), i.e. it drills into the same cell and should continue the crop rather than
+     *  replace it with a fresh grid. */
+    private boolean coversInProgressTarget(HintMeshWindow hintMeshWindow, HintMesh hintMesh, List<QWidget> containers) {
+        if (containers.isEmpty() || hintMeshWindow.hints().isEmpty())
+            return false;
+        QRect inProgressTarget = containers.getLast().geometry();
+        QRect bounds = newMeshBounds(hintMeshWindow, hintMesh);
+        boolean same = closeInSize(inProgressTarget.width(), bounds.width()) &&
+                       closeInSize(inProgressTarget.height(), bounds.height());
+        inProgressTarget.dispose();
+        bounds.dispose();
+        return same;
+    }
+
+    /** Whether the crop's target contains the incoming mesh: a drill going deeper (not a larger fresh
+     *  grid after a click), so the crop keeps going toward it. */
+    private boolean targetContainsNewMesh(HintMeshWindow hintMeshWindow, HintMesh hintMesh, List<QWidget> containers) {
+        if (containers.isEmpty() || hintMeshWindow.hints().isEmpty())
+            return false;
+        QRect target = containers.getLast().geometry();
+        QRect paddedTarget = paddedRect(target);
+        QRect bounds = newMeshBounds(hintMeshWindow, hintMesh);
+        boolean contains = paddedTarget.contains(bounds);
+        target.dispose();
+        paddedTarget.dispose();
+        bounds.dispose();
+        return contains;
+    }
+
+    /** Whether the incoming mesh contains the target: going back out (a reversal), so the crop grows
+     *  toward the new mesh instead of insta-finishing. */
+    private boolean newMeshContainsTarget(HintMeshWindow hintMeshWindow, HintMesh hintMesh, List<QWidget> containers) {
+        if (containers.isEmpty() || hintMeshWindow.hints().isEmpty())
+            return false;
+        QRect target = containers.getLast().geometry();
+        QRect bounds = newMeshBounds(hintMeshWindow, hintMesh);
+        QRect paddedBounds = paddedRect(bounds);
+        boolean contains = paddedBounds.contains(target);
+        target.dispose();
+        bounds.dispose();
+        paddedBounds.dispose();
+        return contains;
+    }
+
+    /** Bounding rectangle of the incoming mesh's selected (narrowed) cells, in window coordinates. */
+    private QRect newMeshBounds(HintMeshWindow hintMeshWindow, HintMesh hintMesh) {
+        double left = Double.MAX_VALUE, top = Double.MAX_VALUE;
+        double right = -Double.MAX_VALUE, bottom = -Double.MAX_VALUE;
+        for (Hint hint : hintMeshWindow.hints()) {
+            if (!hint.startsWith(hintMesh.selectedKeySequence()))
+                continue;
+            left = Math.min(left, hint.centerX() - hint.cellWidth() / 2.0);
+            right = Math.max(right, hint.centerX() + hint.cellWidth() / 2.0);
+            top = Math.min(top, hint.centerY() - hint.cellHeight() / 2.0);
+            bottom = Math.max(bottom, hint.centerY() + hint.cellHeight() / 2.0);
+        }
+        return new QRect((int) Math.round(left - hintMeshWindow.window.x()),
+                (int) Math.round(top - hintMeshWindow.window.y()),
+                (int) Math.round(right - left), (int) Math.round(bottom - top));
+    }
+
+    private static boolean closeInSize(double a, double b) {
+        return Math.min(a, b) > 0.75 * Math.max(a, b);
+    }
+
+    /** A container's currently visible rectangle in window coordinates: its crop or mask bounds when
+     *  mid-crop, otherwise its full geometry. Lets an interruption continue from what is on screen. */
+    private QRect visibleRect(QWidget container) {
+        QRect geometry = container.geometry();
+        if (container instanceof ClearBackgroundQLabel label && label.crop != null) {
+            QRect visible = new QRect(geometry.x() + label.crop.x(),
+                    geometry.y() + label.crop.y(),
+                    label.crop.width(), label.crop.height());
+            geometry.dispose();
+            return visible;
+        }
+        QRegion mask = container.mask();
+        if (mask.isEmpty()) {
+            mask.dispose();
+            return geometry;
+        }
+        QRect maskBounds = mask.boundingRect();
+        mask.dispose();
+        QRect visible = new QRect(geometry.x() + maskBounds.x(), geometry.y() + maskBounds.y(),
+                maskBounds.width(), maskBounds.height());
+        geometry.dispose();
+        maskBounds.dispose();
+        return visible;
     }
 
     private QRect paddedRect(QRect rect) {
@@ -642,20 +1173,31 @@ public final class HintMeshRenderer {
         );
     }
 
+    /** Crops a pixmap label to {@code r} by clipping (smooth), else masks the widget. */
+    private static void cropOrMask(QWidget container, QRect r) {
+        if (container instanceof ClearBackgroundQLabel label && label.cropCapable())
+            label.setCrop(r);
+        else {
+            QRegion region = new QRegion(r);
+            container.setMask(region);
+            region.dispose();
+        }
+    }
+
     public static class HintContainerAnimationChanged implements QMetaObject.Slot1<Object> {
 
         private final QWidget container;
+        private final HintMeshRenderer renderer;
 
-        public HintContainerAnimationChanged(QWidget container) {
+        public HintContainerAnimationChanged(QWidget container, HintMeshRenderer renderer) {
             this.container = container;
+            this.renderer = renderer;
         }
 
         @Override
         public void invoke(Object arg) {
-            QRect r = (QRect) arg;
-            QRegion region = new QRegion(r);
-            container.setMask(region);
-            region.dispose();
+            renderer.transitionMetrics.frameDrawn();
+            cropOrMask(container, (QRect) arg);
         }
     }
 
@@ -676,16 +1218,38 @@ public final class HintMeshRenderer {
 
         @Override
         public void invoke() {
-            QRegion region = new QRegion(endRect);
-            animatedContainer.setMask(region); // animatedContainer can be the oldContainer.
-            region.dispose();
+            cropOrMask(animatedContainer, endRect); // animatedContainer can be the oldContainer.
             endRect.dispose();
             if (oldContainer != null) {
                 oldContainer.setParent(null);
-                oldContainer.disposeLater();
+                disposeWidget(oldContainer);
             }
+            renderer.transitionMetrics.log();
             renderer.hintContainerAnimationEnded();
         }
+    }
+
+    private void startCropAnimation(QVariantAnimation animation, QWidget container) {
+        transitionMetrics.started(animation.getDuration(), clipping(container));
+        cropAnimationStartNanos = System.nanoTime();
+        animation.start();
+    }
+
+    /** Qt withholds a newly started animation's first value for about two timer intervals. */
+    private void advanceCropAnimationToFirstFrame() {
+        if (cropAnimation == null || cropAnimation.getCurrentTime() != 0 ||
+            cropAnimation.getState() != QAbstractAnimation.State.Running)
+            return;
+        cropAnimation.setCurrentTime(
+                (int) ((System.nanoTime() - cropAnimationStartNanos) / 1_000_000));
+    }
+
+    /** Why a container clips the way it does: a pixmap is cropped (cheap), anything else is masked
+     *  (recomposites the whole window every frame). */
+    private static String clipping(QWidget container) {
+        if (container instanceof ClearBackgroundQLabel label && label.cropCapable())
+            return "cropped";
+        return "masked";
     }
 
     private void hintContainerAnimationEnded() {
@@ -709,7 +1273,8 @@ public final class HintMeshRenderer {
         animation.setDuration((int) animationDuration.toMillis());
         animation.setStartValue(beginRect);
         animation.setEndValue(endRect);
-        animation.setEasingCurve(QEasingCurve.Type.InOutQuad);
+        animation.setEasingCurve(resumedTransition ? QEasingCurve.Type.OutQuad :
+                QEasingCurve.Type.InOutQuad);
         return animation;
     }
 
@@ -730,7 +1295,8 @@ public final class HintMeshRenderer {
 
     }
 
-    private Map<List<Key>, QRect> setUncachedHintMeshWindow(HintMeshWindow hintMeshWindow, HintMesh hintMesh,
+    private List<HintBox> setUncachedHintMeshWindow(HintMeshWindow hintMeshWindow, HintMesh hintMeshKey,
+                                                              HintMesh hintMesh,
                                                               double screenScale, HintMeshStyle style,
                                                               double qtScaleFactor,
                                                               QWidget container) {
@@ -768,7 +1334,7 @@ public final class HintMeshRenderer {
         // Background prefix is on a different layer.
         boolean hasForegroundPrefixKeys = !style.prefixInBackground() && hintMesh.prefixLength() != -1;
         HintFontStyle prefixFontStyle = hasForegroundPrefixKeys ? style.prefixFontStyle() : null;
-        QtHintFontStyle labelFontStyle = QtHintFont.qtHintFontStyle(style.fontStyle(), prefixFontStyle, screenScale, hasSelectedKeys);
+        QtHintFontStyle labelFontStyle = QtHintFont.qtHintFontStyle(style.fontStyle(), prefixFontStyle, screenScale);
         QColor boxColor = QtColorUtil.qColor(style.boxHexColor(), style.boxOpacity());
         QColor boxBorderColor = QtColorUtil.qColor(style.boxBorderHexColor(), style.boxBorderOpacity());
         QColor prefixBoxBorderColor = QtColorUtil.qColor(style.prefixBoxBorderHexColor(), style.prefixBoxBorderOpacity());
@@ -779,7 +1345,6 @@ public final class HintMeshRenderer {
             if (hintMesh.subDecoration().subDecoration() != null)
                 subDecorationStyles.add(decorationStyle(style.decorations().get(2), screenScale));
         }
-        int hintGridColumnCount = isHintPartOfGrid ? hintGridColumnCount(hintMeshWindow.hints()) : -1;
         Map<String, Integer> xAdvancesByString = new HashMap<>();
         int hintKeyMaxXAdvance = 0;
         List<Key> labelOverride = style.labelOverride();
@@ -822,23 +1387,17 @@ public final class HintMeshRenderer {
                     (isHintPartOfGrid ? hint.cellHeight() :
                             Math.max(lineHeight, hint.cellHeight())) :
                     lineHeight) + 2 * cellVerticalPadding;
-            int fullBoxWidth = (int) cellWidth;
-            int fullBoxHeight = (int) cellHeight;
             int x = hintRoundedX(hint.centerX(), cellWidth, qtScaleFactor);
             int y = hintRoundedY(hint.centerY(), cellHeight, qtScaleFactor);
-            if (isHintPartOfGrid
-                && hintIndex + 1 < hints.size()
-                && hintRoundedX(hints.get(hintIndex + 1).centerX(),
-                    hints.get(hintIndex + 1).cellWidth(), qtScaleFactor)
-                   > x + fullBoxWidth)
-                fullBoxWidth++;
-            if (isHintPartOfGrid
-                && hintIndex + hintGridColumnCount < hints.size()
-                && hintRoundedY(hints.get(hintIndex + hintGridColumnCount).centerY(),
-                    hints.get(hintIndex + hintGridColumnCount).cellHeight(),
-                    qtScaleFactor)
-                   > y + fullBoxHeight) {
-                fullBoxHeight++;
+            int fullBoxWidth = (int) cellWidth;
+            int fullBoxHeight = (int) cellHeight;
+            if (isHintPartOfGrid) {
+                // Size each box by its rounded cell boundaries so columns and rows tile exactly and
+                // the last column/row reaches the cell's edge. Otherwise the grid falls a pixel short
+                // of the cell it is cropped into, and the uncovered strip shows as a seam on the
+                // right/bottom during the transition.
+                fullBoxWidth = hintRoundedRight(hint.centerX(), cellWidth, qtScaleFactor) - x;
+                fullBoxHeight = hintRoundedBottom(hint.centerY(), cellHeight, qtScaleFactor) - y;
             }
             List<Key> prefix = (labelOverridden || hintMesh.prefixLength() == -1) ?
                     List.of() : hint.keySequence().subList(0,
@@ -858,7 +1417,8 @@ public final class HintMeshRenderer {
                             labelOverridden ? -1 :
                                     (hintMesh.selectedKeySequence().size() - 1
                                     - (style.prefixInBackground() && hintMesh.prefixLength() != -1 ? prefix.size() : 0)),
-                            style.fontStyle().defaultFontStyle().verticalAlignment());
+                            style.fontStyle().defaultFontStyle().verticalAlignment(),
+                            isHintPartOfGrid);
             hintLabels.add(hintLabel);
             int boxBorderThickness = (int) Math.round(style.boxBorderThickness());
             boolean gridLeftEdge = isHintPartOfGrid && hint.centerX() == minHintCenterX || style.boxWidthPercent() != 1;
@@ -888,6 +1448,8 @@ public final class HintMeshRenderer {
             }
             else {
                 boxWidth = Math.max(hintLabel.tightHintBoxWidth, (int) (fullBoxWidth * style.boxWidthPercent()));
+                if (!isHintPartOfGrid)
+                    boxWidth = Math.max(boxWidth, hintLabel.centeredBoxWidth);
                 boxHeight = Math.max(hintLabel.tightHintBoxHeight, (int) (fullBoxHeight * style.boxHeightPercent()));
             }
             hintLabel.left = !isHintPartOfGrid && boxWidth == hintLabel.tightHintBoxWidth ? hintLabel.tightHintBoxLeft : (fullBoxWidth - boxWidth) / 2;
@@ -967,7 +1529,7 @@ public final class HintMeshRenderer {
         }
         QtHintFontStyle prefixQtHintFontStyle = null;
         if (style.prefixInBackground()) {
-            prefixQtHintFontStyle = QtHintFont.qtHintFontStyle(style.prefixFontStyle(), null, screenScale, hasSelectedKeys);
+            prefixQtHintFontStyle = QtHintFont.qtHintFontStyle(style.prefixFontStyle(), null, screenScale);
             Map<String, Integer> prefixXAdvancesByString = new HashMap<>();
             int prefixHintKeyMaxXAdvance = 0;
             for (List<Key> prefix : hintGroupByPrefix.keySet()) {
@@ -995,10 +1557,13 @@ public final class HintMeshRenderer {
                                 prefixQtHintFontStyle,
                                 prefixHintKeyMaxXAdvance,
                                 hintMesh.selectedKeySequence().size() - 1,
-                                style.prefixFontStyle().defaultFontStyle().verticalAlignment());
+                                style.prefixFontStyle().defaultFontStyle().verticalAlignment(),
+                                isHintPartOfGrid);
                 int x = hintRoundedX((hintGroup.left + hintGroup.right-1) / 2d, fullBoxWidth, qtScaleFactor);
                 int y = hintRoundedY((hintGroup.top + hintGroup.bottom-1) / 2d, fullBoxHeight, qtScaleFactor);
                 int boxWidth = Math.max(prefixHintLabel.tightHintBoxWidth, (int) (fullBoxWidth * 1d));
+                if (!isHintPartOfGrid)
+                    boxWidth = Math.max(boxWidth, prefixHintLabel.centeredBoxWidth);
                 int boxHeight = Math.max(prefixHintLabel.tightHintBoxHeight, (int) (fullBoxHeight * 1d));
                 prefixHintLabel.left = boxWidth == prefixHintLabel.tightHintBoxWidth ? prefixHintLabel.tightHintBoxLeft : (fullBoxWidth - boxWidth) / 2;
                 prefixHintLabel.top = boxHeight == prefixHintLabel.tightHintBoxHeight ? prefixHintLabel.tightHintBoxTop : (fullBoxHeight - boxHeight) / 2;
@@ -1069,12 +1634,14 @@ public final class HintMeshRenderer {
         // Layer 1: Box shadow (painted underneath boxes; empty unless shadow is active).
         HintPaintLayer boxShadowLayer = new HintPaintLayer(container, List.of(), List.of());
         boxShadowLayer.setGeometry(0, 0, containerWidth, containerHeight);
-        // Layer 2: Hint boxes (with decoration children).
-        HintPaintLayer boxLayer = new HintPaintLayer(container, hintBoxes, List.of());
-        boxLayer.setGeometry(0, 0, containerWidth, containerHeight);
-        applyBoxShadow(boxLayer, boxShadowLayer, hintBoxes, style.boxShadow(),
-                boxColor, boxBorderColor,
-                (int) Math.round(style.boxBorderThickness()),
+        // Layer 2: the hint boxes without their border. The border is drawn on the live border layer
+        // so it can move; the rest (background, label, decorations) crops with the container.
+        HintPaintLayer hintBoxLayer =
+                new HintPaintLayer(container, hintBoxes, List.of(), HintBox::paintWithoutBorder);
+        hintBoxLayer.setGeometry(0, 0, containerWidth, containerHeight);
+        applyBoxShadow(boxShadowLayer, hintBoxes, style.boxShadow(),
+                containerWidth, containerHeight);
+        addDecorationLabelLayers(container, hintBoxes, subDecorationStyles,
                 containerWidth, containerHeight);
         // Layer 3: Prefix boxes.
         HintPaintLayer prefixBoxLayer = new HintPaintLayer(container, prefixBoxes, List.of());
@@ -1098,25 +1665,59 @@ public final class HintMeshRenderer {
         // Layer 5: whole-area decoration (index 0). Anchored to the container (the
         // rendered grid bounds), not the mesh backgroundArea — the latter will be the
         // whole screen (or window) even when the grid is a small drilled cell.
+        HintBox areaBox = null;
+        List<DecorationStyle> areaDecorationStyles = List.of();
         if (hintMesh.decoration() != null) {
-            HintBox areaBox = new HintBox(null, 0, 0,
+            areaBox = new HintBox(null, 0, 0,
                     QtColorUtil.qColor("#000000", 0), QtColorUtil.qColor("#000000", 0),
                     true, false, false, false, false, false, qtScaleFactor, 0);
             areaBox.setGeometry(0, 0, containerWidth, containerHeight);
+            areaDecorationStyles =
+                    List.of(decorationStyle(style.decorations().get(0), screenScale));
             addDecorationBoxes(areaBox, containerWidth, containerHeight,
-                    hintMesh.decoration(),
-                    List.of(decorationStyle(style.decorations().get(0), screenScale)), 0, qtScaleFactor);
+                    hintMesh.decoration(), areaDecorationStyles, 0, qtScaleFactor);
             HintPaintLayer areaDecorationLayer =
                     new HintPaintLayer(container, List.of(areaBox), List.of());
             areaDecorationLayer.setGeometry(0, 0, containerWidth, containerHeight);
+            addDecorationLabelLayers(container, List.of(areaBox), areaDecorationStyles,
+                    containerWidth, containerHeight);
         }
-        return hintBoxGeometries;
+        dropOverlappingDecorationLabels(hintBoxes, areaBox,
+                style.fontStyle().defaultFontStyle().opacity() != 0,
+                subDecorationStyles, areaDecorationStyles, containerWidth, containerHeight);
+        hintBoxGeometriesByHintMeshKey.put(hintMeshKey, hintBoxGeometries);
+        return hintBoxes;
+    }
+
+    /** A decoration label is not drawn where a label already is. Labels are centered in their box, so
+     *  only a concentric box's label can hide one: an ancestor's, or the whole-area decoration's at the
+     *  container center, which is settled only once the container is padded and sized. */
+    private void dropOverlappingDecorationLabels(List<HintBox> hintBoxes, HintBox areaBox,
+                                                 boolean hintLabelVisible,
+                                                 List<DecorationStyle> subDecorationStyles,
+                                                 List<DecorationStyle> areaDecorationStyles,
+                                                 int containerWidth, int containerHeight) {
+        boolean areaLabelVisible = areaBox != null && !areaDecorationStyles.isEmpty()
+                                   && areaDecorationStyles.getFirst().labelVisible();
+        for (HintBox hintBox : hintBoxes)
+            hintBox.dropDecorationLabelsOnOccupiedCenter(
+                    hintLabelVisible || (areaLabelVisible
+                                         && concentric(hintBox, containerWidth, containerHeight)),
+                    subDecorationStyles, 0);
+    }
+
+    /** Whether the box shares its parent's center, and so the position of its label. Tolerance absorbs
+     *  the rounding of the cell rects. */
+    private static boolean concentric(HintBox box, int parentWidth, int parentHeight) {
+        return Math.abs(2 * box.x() + box.width() - parentWidth) <= 1
+               && Math.abs(2 * box.y() + box.height() - parentHeight) <= 1;
     }
 
     /** The Qt drawing resources for one decoration. */
     private record DecorationStyle(QColor boxColor, QColor boxBorderColor,
                                    int borderThicknessPx, int borderLengthPx,
                                    int borderRadiusPx, boolean closed,
+                                   boolean labelVisible,
                                    QtFontStyle labelStyle,
                                    List<Key> labelOverride,
                                    FontVerticalAlignment labelVerticalAlignment) {
@@ -1131,6 +1732,7 @@ public final class HintMeshRenderer {
                 (int) Math.round(decoration.boxBorderLength()),
                 (int) Math.round(decoration.boxBorderRadius()),
                 decoration.closed(),
+                font.opacity() != 0,
                 QtHintFont.qtFontStyle(font, screenScale),
                 decoration.labelOverride(),
                 font.verticalAlignment());
@@ -1160,6 +1762,8 @@ public final class HintMeshRenderer {
             int decorationBoxBottom = (int) Math.round(
                     (cell.centerY() + cell.cellHeight() / 2 - area.y())
                     / area.height() * parentHeight);
+            List<Key> labelKeys = decorationStyle.labelOverride().isEmpty() ?
+                    cell.keySequence() : decorationStyle.labelOverride();
             HintBox decorationBox = new HintBox(null, decorationStyle.borderLengthPx(),
                     decorationStyle.borderThicknessPx(), decorationStyle.boxColor(),
                     decorationStyle.boxBorderColor(), true,
@@ -1168,8 +1772,6 @@ public final class HintMeshRenderer {
                     decorationStyle.closed(), qtScaleFactor, decorationStyle.borderRadiusPx());
             decorationBox.setGeometry(decorationBoxLeft, decorationBoxTop,
                     decorationBoxRight - decorationBoxLeft, decorationBoxBottom - decorationBoxTop);
-            List<Key> labelKeys = decorationStyle.labelOverride().isEmpty() ?
-                    cell.keySequence() : decorationStyle.labelOverride();
             decorationBox.setDecorationLabel(labelKeys.stream()
                             .map(Key::hintLabel).collect(Collectors.joining()),
                     decorationStyle.labelStyle(),
@@ -1177,7 +1779,8 @@ public final class HintMeshRenderer {
             parentBox.decorationBoxes.add(decorationBox);
             addDecorationBoxes(decorationBox, decorationBoxRight - decorationBoxLeft,
                     decorationBoxBottom - decorationBoxTop,
-                    decorationMesh.subDecoration(), decorationStyles, depth + 1, qtScaleFactor);
+                    decorationMesh.subDecoration(), decorationStyles, depth + 1,
+                    qtScaleFactor);
         }
     }
 
@@ -1193,18 +1796,43 @@ public final class HintMeshRenderer {
         image.setDotsPerMeterY(dotsPerMeter);
     }
 
-    private void cacheQtHintWindowIntoPixmap(TransparentWindow window, QWidget container,
-                                                    HintMesh hintMeshKey, HintMesh hintMesh) {
+    private void cacheQtHintWindowIntoPixmap(TransparentWindow window, ClearBackgroundQLabel container,
+                                                    HintMesh hintMeshKey, HintMesh hintMesh,
+                                                    List<HintBox> boxes) {
         long before = System.nanoTime();
+        // When morphing, the boxes are not in the container, so this grabs labels/shadows only.
         QPixmap pixmap = container.grab();
         PixmapAndPosition pixmapAndPosition =
-                new PixmapAndPosition(pixmap, container.x(), container.y(), hintMesh,
+                new PixmapAndPosition(pixmap, container.x(), container.y(), boxes, hintMesh,
                         window.x(), window.y());
-        logger.debug("Cached " + pixmapAndPosition + " in " +
-                     (long) ((System.nanoTime() - before) / 1e6) + "ms (cache size is " +
-                     hintMeshPixmaps.size() + ")");
 //         pixmap.save("screenshot.png", "PNG");
         hintMeshPixmaps.put(hintMeshKey, pixmapAndPosition);
+        if (!preWarming)
+            logger.debug("Cached hint mesh pixmap " + pixmapAndPosition + " in " +
+                     (long) ((System.nanoTime() - before) / 1e6) + "ms, cache size is " +
+                     hintMeshPixmaps.size());
+        // Turn the live container into a pixmap label in place, so a later crop clips the pixmap
+        // (smooth) rather than masking the live widget. In place means the shown widget never
+        // changes, so there is no blank frame. The label layers are now in the pixmap, so drop them.
+        container.setPixmap(pixmap);
+        // If this grab happened mid-grow, the container was clipped with setMask (no pixmap yet, so
+        // not crop-capable). With a pixmap it is crop-capable, so the remaining grow frames clip with
+        // setCrop, which never touches the mask. Carry the mask's bounds over to the crop and clear
+        // the mask, else it stays applied at the extent the grow had reached, clipping the pixmap to
+        // only that region (the rest of the grid stays blank).
+        QRegion mask = container.mask();
+        if (!mask.isEmpty()) {
+            QRect maskBounds = mask.boundingRect();
+            container.setCrop(maskBounds);
+            container.clearMask();
+            maskBounds.dispose();
+        }
+        mask.dispose();
+        for (QObject child : List.copyOf(container.children()))
+            if (child instanceof HintPaintLayer layer) {
+                layer.setParent(null);
+                disposeWidget(layer);
+            }
     }
 
     private List<Hint> trimmedHints(List<Hint> hints,
@@ -1230,23 +1858,13 @@ public final class HintMeshRenderer {
         return trimmedHints;
     }
 
-    private record PixmapAndPosition(QPixmap pixmap, int x, int y, HintMesh originalHintMesh, int windowX, int windowY) {
+    /** boxes is the live box layer's boxes for a morphing grid, redrawn on a cache hit; null otherwise. */
+    private record PixmapAndPosition(QPixmap pixmap, int x, int y, List<HintBox> boxes,
+                                     HintMesh originalHintMesh, int windowX, int windowY) {
         @Override
         public String toString() {
-            return "PixmapAndPosition[" + x + ", " + y + ", "
-                   + pixmap.width() + ", " + pixmap.height() + "]";
+            return pixmap.width() + "x" + pixmap.height() + " at (" + x + ", " + y + ")";
         }
-    }
-
-    private int hintGridColumnCount(List<Hint> hints) {
-        if (hints.size() == 1)
-            return 1;
-        double left = hints.getFirst().centerX();
-        for (int i = 1; i < hints.size(); i++) {
-            if (Math.abs(left - hints.get(i).centerX()) < 0.01)
-                return i;
-        }
-        return hints.size();
     }
 
     private int hintRoundedX(double centerX, double cellWidth,
@@ -1257,6 +1875,16 @@ public final class HintMeshRenderer {
     private int hintRoundedY(double centerY, double cellHeight,
                                     double qtScaleFactor) {
         return (int) Math.round((centerY - cellHeight / 2) / qtScaleFactor);
+    }
+
+    private int hintRoundedRight(double centerX, double cellWidth,
+                                    double qtScaleFactor) {
+        return (int) Math.round((centerX + cellWidth / 2) / qtScaleFactor);
+    }
+
+    private int hintRoundedBottom(double centerY, double cellHeight,
+                                    double qtScaleFactor) {
+        return (int) Math.round((centerY + cellHeight / 2) / qtScaleFactor);
     }
 
     public static class HintBox {
@@ -1280,6 +1908,7 @@ public final class HintMeshRenderer {
         private QFont decorationLabelFont;
         private QColor decorationLabelColor;
         private int decorationLabelX, decorationLabelY;
+        private int decorationLabelWidth, decorationLabelAscent, decorationLabelDescent;
 
         public HintBox(Hint hint, int borderLength, int borderThickness, QColor color, QColor borderColor,
                        boolean isHintPartOfGrid,
@@ -1302,11 +1931,23 @@ public final class HintMeshRenderer {
             this.borderRadius = borderRadius;
         }
 
+        /** A geometry-only copy (style + geometry, no labels/decorations) for the border layer to animate. */
+        HintBox(HintBox other) {
+            this(other.hint, other.borderLength, other.borderThickness, other.color, other.borderColor,
+                    other.isHintPartOfGrid, other.gridLeftEdge, other.gridTopEdge, other.gridRightEdge,
+                    other.gridBottomEdge, other.drawGridEdgeBorders, other.qtScaleFactor, other.borderRadius);
+            setGeometry(other.x, other.y, other.width, other.height);
+        }
+
         public void setGeometry(int x, int y, int width, int height) {
             this.x = x;
             this.y = y;
             this.width = width;
             this.height = height;
+        }
+
+        void setGeometry(Rectangle r) {
+            setGeometry(r.x(), r.y(), r.width(), r.height());
         }
 
         public void setDecorationLabel(String label, QtFontStyle labelStyle,
@@ -1316,9 +1957,31 @@ public final class HintMeshRenderer {
             this.decorationLabelColor = labelStyle.color();
             if (!label.isEmpty()) {
                 QFontMetrics metrics = labelStyle.metrics();
-                this.decorationLabelX = (width - metrics.horizontalAdvance(label)) / 2;
+                int advance = metrics.horizontalAdvance(label);
+                this.decorationLabelX = (width - advance) / 2;
                 this.decorationLabelY = middleBaselineY(verticalAlignment, height, metrics, label);
+                this.decorationLabelWidth = advance;
+                this.decorationLabelAscent = metrics.ascent();
+                this.decorationLabelDescent = metrics.descent();
             }
+        }
+
+        /** Where this depth's decoration labels put ink, in the coordinates they are painted in.
+         *  Descends accumulating the offset paintDecorationLabels translates by. */
+        void collectDecorationLabelBounds(int depth, int offsetX, int offsetY,
+                                          List<Rectangle> bounds) {
+            if (depth == 0) {
+                if (decorationLabel != null && !decorationLabel.isEmpty()
+                    && decorationLabelFont != null)
+                    bounds.add(new Rectangle(offsetX + x + decorationLabelX,
+                            offsetY + y + decorationLabelY - decorationLabelAscent,
+                            decorationLabelWidth,
+                            decorationLabelAscent + decorationLabelDescent));
+                return;
+            }
+            for (HintBox decorationBox : decorationBoxes)
+                decorationBox.collectDecorationLabelBounds(depth - 1, offsetX + x,
+                        offsetY + y, bounds);
         }
 
         public void move(int x, int y) {
@@ -1335,6 +1998,10 @@ public final class HintMeshRenderer {
             return new QRect(x, y, width, height);
         }
 
+        Rectangle rectangle() {
+            return new Rectangle(x, y, width, height);
+        }
+
         public void paint(QPainter painter) {
             painter.save();
             painter.translate(x, y);
@@ -1344,45 +2011,123 @@ public final class HintMeshRenderer {
                 // the background does not bleed outside the border at corners.
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, true);
                 if (borderThickness != 0) {
-                    QBrush brush = color.alpha() != 0 ? new QBrush(color) : new QBrush(Qt.BrushStyle.NoBrush);
-                    painter.setBrush(brush);
-                    QPen pen = createPen(borderColor, borderThickness);
-                    painter.setPen(pen);
+                    painter.setBrush(color.alpha() != 0 ? QtColorUtil.qBrush(color) :
+                            QtColorUtil.noBrush());
+                    painter.setPen(createPen(borderColor, borderThickness));
                     int offset = borderThickness / 2;
                     painter.drawRoundedRect(offset, offset,
                             width - borderThickness, height - borderThickness,
                             borderRadius, borderRadius);
-                    pen.dispose();
-                    brush.dispose();
                 }
                 else if (color.alpha() != 0) {
-                    QBrush brush = new QBrush(color);
-                    painter.setBrush(brush);
+                    painter.setBrush(QtColorUtil.qBrush(color));
                     painter.setPen(Qt.PenStyle.NoPen);
                     painter.drawRoundedRect(0, 0, width, height, borderRadius, borderRadius);
-                    brush.dispose();
                 }
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, false);
             }
             else {
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, false);
                 if (color.alpha() != 0) {
-                    QBrush brush = new QBrush(color);
-                    painter.setBrush(brush);
+                    painter.setBrush(QtColorUtil.qBrush(color));
                     painter.setPen(Qt.PenStyle.NoPen);
                     painter.drawRoundedRect(0, 0, width, height, 0, 0);
-                    brush.dispose();
                 }
                 if (borderThickness != 0)
                     drawBorders(painter);
             }
-            if (decorationLabel != null && !decorationLabel.isEmpty() && decorationLabelFont != null) {
-                painter.setFont(decorationLabelFont);
-                painter.setPen(decorationLabelColor);
-                painter.drawText(decorationLabelX, decorationLabelY, decorationLabel);
-            }
             for (HintBox decorationBox : decorationBoxes) {
                 decorationBox.paint(painter);
+            }
+            painter.restore();
+        }
+
+        /** Drops the decoration labels that would land on the center of this box when a label already
+         *  occupies it, recursing so that each level's own label occupies its center for the level
+         *  below. */
+        void dropDecorationLabelsOnOccupiedCenter(boolean centerOccupied,
+                                                  List<DecorationStyle> decorationStyles,
+                                                  int depth) {
+            if (depth >= decorationStyles.size())
+                return;
+            boolean labelVisible = decorationStyles.get(depth).labelVisible();
+            for (HintBox decorationBox : decorationBoxes) {
+                boolean onCenter = concentric(decorationBox, width, height);
+                if (centerOccupied && onCenter && labelVisible)
+                    decorationBox.decorationLabel = null;
+                boolean labelDrawn = labelVisible && decorationBox.decorationLabel != null
+                                     && !decorationBox.decorationLabel.isEmpty();
+                decorationBox.dropDecorationLabelsOnOccupiedCenter(
+                        labelDrawn || (centerOccupied && onCenter), decorationStyles, depth + 1);
+            }
+        }
+
+        /** Draws the decoration labels nested {@code depth} levels down. They are painted on their own
+         *  layer, one per depth, so a depth's shadow applies to the layer as hint label shadows do. */
+        void paintDecorationLabels(QPainter painter, int depth) {
+            painter.save();
+            painter.translate(x, y);
+            if (depth == 0) {
+                if (decorationLabel != null && !decorationLabel.isEmpty()
+                    && decorationLabelFont != null) {
+                    painter.setFont(decorationLabelFont);
+                    painter.setPen(decorationLabelColor);
+                    painter.drawText(decorationLabelX, decorationLabelY, decorationLabel);
+                }
+            }
+            else
+                for (HintBox decorationBox : decorationBoxes)
+                    decorationBox.paintDecorationLabels(painter, depth - 1);
+            painter.restore();
+        }
+
+        /** Everything but the box's own border — the part that crops with the container. */
+        void paintWithoutBorder(QPainter painter) {
+            painter.save();
+            painter.translate(x, y);
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver);
+            if (color.alpha() != 0) {
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, borderRadius > 0);
+                painter.setBrush(QtColorUtil.qBrush(color));
+                painter.setPen(Qt.PenStyle.NoPen);
+                if (borderRadius > 0 && borderThickness != 0) {
+                    // The border strokes this same inset rect on its own layer; filling it (not the
+                    // full box) keeps the background from bleeding past the rounded border, the way
+                    // paint() does by drawing both in one call.
+                    int offset = borderThickness / 2;
+                    painter.drawRoundedRect(offset, offset,
+                            width - borderThickness, height - borderThickness,
+                            borderRadius, borderRadius);
+                }
+                else
+                    painter.drawRoundedRect(0, 0, width, height, borderRadius, borderRadius);
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, false);
+            }
+            for (HintBox decorationBox : decorationBoxes)
+                decorationBox.paint(painter);
+            painter.restore();
+        }
+
+        /** The box's own border only — the part the border layer draws and animates. */
+        void paintBorder(QPainter painter) {
+            if (borderThickness == 0)
+                return;
+            painter.save();
+            painter.translate(x, y);
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver);
+            if (borderRadius > 0) {
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, true);
+                painter.setBrush(QtColorUtil.noBrush());
+                painter.setPen(createPen(borderColor, borderThickness));
+                int offset = borderThickness / 2;
+                painter.drawRoundedRect(offset, offset,
+                        width - borderThickness, height - borderThickness,
+                        borderRadius, borderRadius);
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, false);
+            }
+            else {
+                painter.setRenderHint(QPainter.RenderHint.Antialiasing, false);
+                drawBorders(painter);
             }
             painter.restore();
         }
@@ -1395,9 +2140,7 @@ public final class HintMeshRenderer {
         public void paintOpaque(QPainter painter) {
             painter.save();
             painter.translate(x, y);
-            QColor opaque = new QColor(255, 255, 255, 255);
-            QBrush opaqueBrush = new QBrush(opaque);
-            painter.setBrush(opaqueBrush);
+            painter.setBrush(QtColorUtil.opaqueWhiteBrush());
             painter.setPen(Qt.PenStyle.NoPen);
             if (borderRadius > 0) {
                 painter.setRenderHint(QPainter.RenderHint.Antialiasing, true);
@@ -1407,8 +2150,6 @@ public final class HintMeshRenderer {
             else {
                 painter.drawRect(0, 0, width, height);
             }
-            opaqueBrush.dispose();
-            opaque.dispose();
             painter.restore();
         }
 
@@ -1623,8 +2364,6 @@ public final class HintMeshRenderer {
                     bottomRightStart,
                     right + 1
             );
-            edgePen.dispose();
-            insidePen.dispose();
         }
 
         private void drawVerticalGridLine(
@@ -1643,13 +2382,10 @@ public final class HintMeshRenderer {
                 return;
             if (y1 > y2)
                 return;
-            painter.setPen(isEdge ? edgePen : insidePen);
-            QPen currentPen = painter.pen();
-            if (currentPen.width() == 0) {
-                currentPen.dispose();
+            QPen pen = isEdge ? edgePen : insidePen;
+            if (pen.width() == 0)
                 return;
-            }
-            currentPen.dispose();
+            painter.setPen(pen);
             int x = xBase + (isEdge ? edgeOffset : insideOffset);
             painter.drawLine(x, y1, x, y2);
         }
@@ -1670,23 +2406,18 @@ public final class HintMeshRenderer {
                 return;
             if (x1 > x2)
                 return;
-            painter.setPen(isEdge ? edgePen : insidePen);
-            QPen currentPen = painter.pen();
-            if (currentPen.width() == 0) {
-                currentPen.dispose();
+            QPen pen = isEdge ? edgePen : insidePen;
+            if (pen.width() == 0)
                 return;
-            }
-            currentPen.dispose();
+            painter.setPen(pen);
             int y = yBase + (isEdge ? edgeOffset : insideOffset);
             painter.drawLine(x1, y, x2, y);
         }
 
         private QPen createPen(QColor color, int penWidth) {
-            QPen pen = new QPen(color);
             // Default is square cap.
-            pen.setCapStyle(Qt.PenCapStyle.FlatCap);
-            pen.setWidth(penWidth);
-            return pen;
+            return QtColorUtil.qPen(color, penWidth, Qt.PenCapStyle.FlatCap,
+                    Qt.PenJoinStyle.BevelJoin);
         }
 
     }
@@ -1694,22 +2425,44 @@ public final class HintMeshRenderer {
     private static int middleBaselineY(FontVerticalAlignment verticalAlignment,
                                        int boxHeight, QFontMetrics metrics, String text) {
         if (verticalAlignment == FontVerticalAlignment.MIDDLE) {
-            QRect tight = metrics.tightBoundingRect(text);
-            int y = (int) Math.round(boxHeight / 2.0 - tight.y() - tight.height() / 2.0);
-            tight.dispose();
-            return y;
+            Rectangle tight = QtHintFont.tightBounds(metrics, text);
+            return (int) Math.round(boxHeight / 2.0 - tight.y() - tight.height() / 2.0);
         }
         return (boxHeight + metrics.ascent() - metrics.descent()) / 2;
     }
 
     public static class HintLabel {
 
+        /** Refilled by every outline paint; painting is single-threaded. */
+        private static final QPainterPath outlinePath = new QPainterPath();
+        private static final Map<OutlineKey, OutlineImage> outlineImages = new HashMap<>();
+
+        static void clearOutlineCache() {
+            for (OutlineImage outline : outlineImages.values())
+                outline.image().dispose();
+            outlineImages.clear();
+        }
+
+        /** A glyph and where it sits in the label it belongs to. */
+        private record GlyphPlacement(String text, int x, int y) {
+        }
+
+        /** Everything the rasterized outline of a label depends on. */
+        private record OutlineKey(List<GlyphPlacement> glyphs, int rgba, int thickness) {
+        }
+
+        private record OutlineImage(QImage image, int x, int y) {
+        }
+
         private final QtHintFontStyle labelFontStyle;
         private final List<HintKeyText> keyTexts;
+        /** Only a non-grid hint's box is sized and placed to fit its label; a grid hint's box is its
+         *  cell, so its left and top are left at 0. */
         final int tightHintBoxLeft;
         final int tightHintBoxTop;
         final int tightHintBoxWidth;
         final int tightHintBoxHeight;
+        final int centeredBoxWidth;
         int left;
         int top;
         int x, y, width, height;
@@ -1719,13 +2472,11 @@ public final class HintMeshRenderer {
                          int boxHeight, int totalXAdvance, int prefixLength,
                          QtHintFontStyle labelFontStyle,
                          int hintKeyMaxXAdvance, int selectedKeyEndIndex,
-                         FontVerticalAlignment verticalAlignment) {
+                         FontVerticalAlignment verticalAlignment,
+                         boolean isHintPartOfGrid) {
             this.labelFontStyle = labelFontStyle;
 
             QFontMetrics labelMetrics = labelFontStyle.defaultStyle().metrics();
-            int y = middleBaselineY(verticalAlignment, boxHeight, labelMetrics,
-                    keySequence.stream().map(Key::hintLabel).collect(Collectors.joining()));
-
             double smallestColAlignedFontBoxWidth = hintKeyMaxXAdvance * keySequence.size();
             double smallestColAlignedFontBoxWidthPercent =
                     Math.min(1, smallestColAlignedFontBoxWidth / boxWidth);
@@ -1743,6 +2494,8 @@ public final class HintMeshRenderer {
             int xAdvance = 0;
             int smallestHintBoxLeft = 0;
             int smallestHintBoxWidth = 0;
+            int tightLeft = Integer.MAX_VALUE;
+            int tightRight = Integer.MIN_VALUE;
             for (int keyIndex = 0; keyIndex < keySequence.size(); keyIndex++) {
                 Key key = keySequence.get(keyIndex);
                 String keyText = key.hintLabel();
@@ -1786,23 +2539,47 @@ public final class HintMeshRenderer {
                 boolean isSelected = keyIndex <= selectedKeyEndIndex;
                 boolean isFocused = keyIndex == selectedKeyEndIndex + 1;
                 int textX = x;
-                int textY = y;
+                QFontMetrics keyMetrics = labelMetrics;
                 if (labelFontStyle.perKeyFont()) {
-                    QtFontStyle qtFontStyle = resolveKeyQtFontStyle(isPrefix, isSelected, isFocused);
-                    int actualTextWidth = qtFontStyle.metrics().horizontalAdvance(keyText);
+                    keyMetrics = resolveKeyQtFontStyle(isPrefix, isSelected, isFocused).metrics();
+                    int actualTextWidth = keyMetrics.horizontalAdvance(keyText);
                     textX += (textWidth - actualTextWidth) / 2;
-                    if (verticalAlignment != FontVerticalAlignment.MIDDLE)
-                        textY = (boxHeight + qtFontStyle.metrics().ascent() - qtFontStyle.metrics().descent()) / 2;
+                }
+                // MIDDLE centers each key on its own tight bounds, not the whole label as one block.
+                int textY = middleBaselineY(verticalAlignment, boxHeight, keyMetrics, keyText);
+                if (!isHintPartOfGrid) {
+                    Rectangle tight = QtHintFont.tightBounds(keyMetrics, keyText);
+                    tightLeft = Math.min(tightLeft, textX + tight.x());
+                    tightRight = Math.max(tightRight, textX + tight.x() + tight.width());
                 }
                 keyTexts.add(new HintKeyText(keyText, textX, textY, keyWidth,
                         isSelected, isFocused, isPrefix));
             }
-            int smallestHintBoxTop = y - labelFontStyle.defaultStyle().metrics().ascent();
-            int smallestHintBoxHeight = labelFontStyle.defaultStyle().metrics().height();
+            // No columns to align to: center the label's tight bounds instead of per-key slots.
+            // An odd leftover can't split evenly, so grow the box by 1px rather than let the
+            // rounding always drop the spare pixel on the same side.
+            int centeredBoxWidth = boxWidth;
+            if (!isHintPartOfGrid && tightRight > tightLeft) {
+                int inkWidth = tightRight - tightLeft;
+                if (inkWidth < boxWidth && ((boxWidth - inkWidth) & 1) == 1)
+                    centeredBoxWidth = boxWidth + 1;
+                int shiftX = (centeredBoxWidth - inkWidth) / 2 - tightLeft;
+                if (shiftX != 0) {
+                    keyTexts.replaceAll(k -> new HintKeyText(k.text(), k.x() + shiftX, k.y(),
+                            k.width(), k.isSelected(), k.isFocused(), k.isPrefix()));
+                    smallestHintBoxLeft += shiftX;
+                }
+            }
+            this.centeredBoxWidth = centeredBoxWidth;
             this.tightHintBoxLeft = smallestHintBoxLeft;
-            this.tightHintBoxTop = smallestHintBoxTop;
+            this.tightHintBoxTop = isHintPartOfGrid ? 0 :
+                    middleBaselineY(verticalAlignment, boxHeight, labelMetrics,
+                            keySequence.stream()
+                                       .map(Key::hintLabel)
+                                       .collect(Collectors.joining()))
+                    - labelMetrics.ascent();
             this.tightHintBoxWidth = smallestHintBoxWidth;
-            this.tightHintBoxHeight = smallestHintBoxHeight;
+            this.tightHintBoxHeight = labelMetrics.height();
         }
 
         public void setFixedSize(int width, int height) {
@@ -1830,7 +2607,7 @@ public final class HintMeshRenderer {
         }
 
         private static QColor opaqueColor(QColor c) {
-            return c.alpha() == 255 ? c : new QColor(c.red(), c.green(), c.blue(), 255);
+            return QtColorUtil.opaque(c);
         }
 
         private QtFontStyle resolveKeyQtFontStyle(boolean isPrefix, boolean isSelected, boolean isFocused) {
@@ -1886,15 +2663,7 @@ public final class HintMeshRenderer {
                     continue;
                 if (labelFontStyle.perKeyFont())
                     painter.setFont(qtFontStyle.font());
-                if (forceOpaque) {
-                    QColor opaque = opaqueColor(color);
-                    painter.setPen(opaque);
-                    if (opaque != color)
-                        opaque.dispose();
-                }
-                else {
-                    painter.setPen(color);
-                }
+                painter.setPen(forceOpaque ? opaqueColor(color) : color);
                 painter.drawText(keyText.x() - left, keyText.y() - top, keyText.text());
             }
             painter.restore();
@@ -1916,23 +2685,59 @@ public final class HintMeshRenderer {
                 return;
             QColor outlineColor = forceOpaque ?
                     opaqueColor(qtFontStyle.outlineColor()) : qtFontStyle.outlineColor();
-            QPen outlinePen = new QPen(outlineColor);
-            outlinePen.setWidth(qtFontStyle.outlineThickness());
-            outlinePen.setJoinStyle(Qt.PenJoinStyle.RoundJoin);
-            painter.setPen(outlinePen);
+            List<GlyphPlacement> glyphs = new ArrayList<>(keyTexts.size());
+            for (HintKeyText keyText : keyTexts)
+                if (filter.test(keyText))
+                    glyphs.add(new GlyphPlacement(keyText.text(), keyText.x() - left,
+                            keyText.y() - top));
+            // Building and stroking a glyph outline costs ~85us, and a hint mesh draws the same
+            // handful of labels over and over, so each is rasterized once and blitted after.
+            OutlineImage outline = outlineImages.computeIfAbsent(
+                    new OutlineKey(glyphs, outlineColor.rgba(),
+                            qtFontStyle.outlineThickness()),
+                    key -> {
+                        // One path, stroked once: a path per glyph would stroke overlapping
+                        // glyphs twice.
+                        outlinePath.clear();
+                        for (GlyphPlacement glyph : key.glyphs())
+                            qtFontStyle.addTextPath(outlinePath, glyph.text(), glyph.x(),
+                                    glyph.y());
+                        return renderOutline(outlinePath, outlineColor,
+                                qtFontStyle.outlineThickness());
+                    });
+            if (outline != null)
+                painter.drawImage(outline.x(), outline.y(), outline.image());
+        }
+
+        /** Rasterizes the stroked path onto a transparent image, offset by whole pixels so the
+         *  stroke lands on the same subpixel phase as painting it directly would. */
+        private static OutlineImage renderOutline(QPainterPath path, QColor color,
+                                                   int thickness) {
+            QRectF strokeBounds = path.boundingRect();
+            int left = (int) Math.floor(strokeBounds.x()) - thickness - 1;
+            int top = (int) Math.floor(strokeBounds.y()) - thickness - 1;
+            int width = (int) Math.ceil(strokeBounds.x() + strokeBounds.width()) - left +
+                        thickness + 1;
+            int height = (int) Math.ceil(strokeBounds.y() + strokeBounds.height()) - top +
+                         thickness + 1;
+            strokeBounds.dispose();
+            if (width <= 0 || height <= 0)
+                return null;
+            QImage image = new QImage(width, height,
+                    QImage.Format.Format_ARGB32_Premultiplied);
+            QColor transparent = new QColor(0, 0, 0, 0);
+            image.fill(transparent);
+            transparent.dispose();
+            QPainter painter = new QPainter(image);
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, true);
+            painter.translate(-left, -top);
+            painter.setPen(QtColorUtil.qPen(color, thickness, Qt.PenCapStyle.SquareCap,
+                    Qt.PenJoinStyle.RoundJoin));
             painter.setBrush(Qt.BrushStyle.NoBrush);
-            QPainterPath outlinePath = new QPainterPath();
-            for (HintKeyText keyText : keyTexts) {
-                if (!filter.test(keyText))
-                    continue;
-                outlinePath.addText(keyText.x() - left, keyText.y() - top,
-                        qtFontStyle.font(), keyText.text());
-            }
-            painter.drawPath(outlinePath);
-            outlinePath.dispose();
-            outlinePen.dispose();
-            if (forceOpaque && outlineColor != qtFontStyle.outlineColor())
-                outlineColor.dispose();
+            painter.drawPath(path);
+            painter.end();
+            painter.dispose();
+            return new OutlineImage(image, left, top);
         }
 
         ShadowGroupKey shadowGroupKey(HintKeyText keyText) {
@@ -1945,6 +2750,9 @@ public final class HintMeshRenderer {
 
         void paintOpaqueFiltered(QPainter painter,
                                  Predicate<HintKeyText> filter) {
+            // Every label is offered to every shadow group, and most belong to none.
+            if (keyTexts.stream().noneMatch(filter))
+                return;
             painter.save();
             painter.translate(x, y);
             painter.setRenderHint(QPainter.RenderHint.Antialiasing, true);
@@ -1976,10 +2784,7 @@ public final class HintMeshRenderer {
                     continue;
                 if (labelFontStyle.perKeyFont())
                     painter.setFont(qtFontStyle.font());
-                QColor opaque = opaqueColor(color);
-                painter.setPen(opaque);
-                if (opaque != color)
-                    opaque.dispose();
+                painter.setPen(opaqueColor(color));
                 painter.drawText(keyText.x() - left, keyText.y() - top, keyText.text());
             }
             painter.restore();
@@ -1997,18 +2802,10 @@ public final class HintMeshRenderer {
 
     }
 
-    /**
-     * Applies shadow to the box layer. When boxes are fully opaque and
-     * stackCount == 1, uses Qt's effect directly (fast path). Otherwise,
-     * pre-renders the shadow off-screen into a separate layer.
-     */
-    private void applyBoxShadow(HintPaintLayer boxLayer,
-                                       HintPaintLayer boxShadowLayer,
+    /** Pre-renders the box shadow off-screen into the shadow layer, which crops with the content. */
+    private void applyBoxShadow(HintPaintLayer boxShadowLayer,
                                        List<HintBox> hintBoxes,
                                        Shadow boxShadow,
-                                       QColor boxColor,
-                                       QColor boxBorderColor,
-                                       int boxBorderThickness,
                                        int containerWidth,
                                        int containerHeight) {
         QColor shadowColor = QtColorUtil.shadow(boxShadow);
@@ -2016,46 +2813,51 @@ public final class HintMeshRenderer {
             shadowColor.dispose();
             return;
         }
-        boolean opaqueBox = boxColor.alpha() == 255 &&
-                            (boxBorderThickness == 0 || boxBorderColor.alpha() == 255);
-        if (opaqueBox && boxShadow.stackCount() == 1) {
-            logger.debug("Box shadow: opaque box, applying effect directly");
+        QImage sourceImage = new QImage(containerWidth, containerHeight,
+                QImage.Format.Format_ARGB32_Premultiplied);
+        QColor fillColor = new QColor(0, 0, 0, 0);
+        sourceImage.fill(fillColor);
+        fillColor.dispose();
+        QPainter srcPainter = new QPainter(sourceImage);
+        for (HintBox box : hintBoxes)
+            box.paintOpaque(srcPainter);
+        srcPainter.end();
+        srcPainter.dispose();
+        StackedShadowEffect.ShadowImage shadow = StackedShadowEffect.renderShadowOnly(sourceImage, shadowColor,
+                boxShadow.blurRadius(), boxShadow.horizontalOffset(),
+                boxShadow.verticalOffset(), containerWidth, containerHeight);
+        shadowColor.dispose();
+        QImage shadowImage = StackedShadowEffect.bakeStacking(
+                shadow.image(), boxShadow.stackCount());
+        QPixmap shadowPixmap = QPixmap.fromImage(shadowImage);
+        boxShadowLayer.setShadowPixmap(shadowPixmap, shadow.x(), shadow.y());
+        shadowImage.dispose();
+    }
+
+    /** One layer per decoration depth, drawing that depth's labels above the boxes carrying them, so
+     *  its shadow applies to the whole layer at once the way a hint label shadow does. */
+    private void addDecorationLabelLayers(QWidget container, List<HintBox> boxes,
+                                          List<DecorationStyle> decorationStyles,
+                                          int containerWidth, int containerHeight) {
+        for (int depth = 0; depth < decorationStyles.size(); depth++) {
+            int labelDepth = depth + 1;
+            HintPaintLayer layer = new HintPaintLayer(container, boxes, List.of(),
+                    (box, painter) -> box.paintDecorationLabels(painter, labelDepth));
+            layer.setGeometry(0, 0, containerWidth, containerHeight);
+            QtFontStyle labelStyle = decorationStyles.get(depth).labelStyle();
+            if (labelStyle.shadowColor().alpha() == 0 || labelStyle.invisible())
+                continue;
+            List<Rectangle> ink = new ArrayList<>();
+            for (HintBox box : boxes)
+                box.collectDecorationLabelBounds(labelDepth, 0, 0, ink);
+            layer.fitToInk(ink, shadowPadding(labelStyle), containerWidth, containerHeight);
             StackedShadowEffect effect = new StackedShadowEffect();
-            effect.setBlurRadius(boxShadow.blurRadius());
-            effect.setOffset(boxShadow.horizontalOffset(), boxShadow.verticalOffset());
-            effect.setColor(shadowColor);
-            effect.setStackCount(1);
-            boxLayer.setGraphicsEffect(effect);
-            shadowColor.dispose();
-        }
-        else {
-            if (boxShadow.stackCount() != 1)
-                logger.debug("Box shadow: shadow stack count is " +
-                             boxShadow.stackCount() +
-                             ", pre-rendering off-screen");
-            else
-                logger.debug("Box shadow: transparent box, pre-rendering off-screen");
-            QImage sourceImage = new QImage(containerWidth, containerHeight,
-                    QImage.Format.Format_ARGB32_Premultiplied);
-            QColor fillColor = new QColor(0, 0, 0, 0);
-            sourceImage.fill(fillColor);
-            fillColor.dispose();
-            QPainter srcPainter = new QPainter(sourceImage);
-            for (HintBox box : hintBoxes) {
-                box.paintOpaque(srcPainter);
-            }
-            srcPainter.end();
-            srcPainter.dispose();
-            StackedShadowEffect.ShadowImage shadow = StackedShadowEffect.renderShadowOnly(sourceImage, shadowColor,
-                    boxShadow.blurRadius(), boxShadow.horizontalOffset(),
-                    boxShadow.verticalOffset(), containerWidth, containerHeight);
-            shadowColor.dispose();
-            QImage shadowImage = StackedShadowEffect.bakeStacking(
-                    shadow.image(), boxShadow.stackCount());
-            QPixmap shadowPixmap = QPixmap.fromImage(shadowImage);
-            boxShadowLayer.setShadowPixmap(shadowPixmap,
-                    shadow.x(), shadow.y());
-            shadowImage.dispose();
+            effect.setBlurRadius(labelStyle.shadowBlurRadius());
+            effect.setOffset(labelStyle.shadowHorizontalOffset(),
+                    labelStyle.shadowVerticalOffset());
+            effect.setColor(labelStyle.shadowColor());
+            effect.setStackCount(labelStyle.shadowStackCount());
+            layer.setGraphicsEffect(effect);
         }
     }
 
@@ -2072,8 +2874,13 @@ public final class HintMeshRenderer {
                                          int containerWidth,
                                          int containerHeight,
                                          double screenScale) {
+        // Shadowing a layer that draws nothing still costs a blur of the whole layer, which for a
+        // screen-sized hint mesh is tens of milliseconds.
+        if (labels.isEmpty() || style.invisible(hasSelectedKeys))
+            return;
         if (style.perKeyShadow()) {
-            logger.debug("Hint label shadow: per-key shadow, pre-rendering per group");
+            if (!preWarming)
+                logger.debug("Hint label shadow: per-key shadow, pre-rendering per group");
             preRenderLabelShadow(layer, labels, style,
                     containerWidth, containerHeight, screenScale);
             return;
@@ -2081,10 +2888,16 @@ public final class HintMeshRenderer {
         QtFontStyle defaultStyle = style.defaultStyle();
         if (defaultStyle.shadowColor().alpha() == 0)
             return;
-        if (!style.hasTransparency(hasSelectedKeys) &&
+        if (!style.hasTransparency() &&
             defaultStyle.shadowStackCount() == 1) {
-            logger.debug("Hint label shadow: opaque text, applying effect directly");
+            if (!preWarming)
+                logger.debug("Hint label shadow: opaque text, applying effect directly");
+            List<Rectangle> ink = new ArrayList<>();
+            for (HintLabel label : labels)
+                ink.add(new Rectangle(label.x, label.y, label.width, label.height));
+            layer.fitToInk(ink, shadowPadding(defaultStyle), containerWidth, containerHeight);
             StackedShadowEffect effect = new StackedShadowEffect();
+            effect.setPreWarming(preWarming);
             effect.setBlurRadius(defaultStyle.shadowBlurRadius());
             effect.setOffset(defaultStyle.shadowHorizontalOffset(),
                     defaultStyle.shadowVerticalOffset());
@@ -2100,10 +2913,18 @@ public final class HintMeshRenderer {
                              defaultStyle.shadowStackCount() +
                              ", pre-rendering off-screen");
             else
-                logger.debug("Hint label shadow: transparent text, pre-rendering off-screen");
+                if (!preWarming)
+                    logger.debug("Hint label shadow: transparent text, pre-rendering off-screen");
             preRenderLabelShadow(layer, labels, style,
                     containerWidth, containerHeight, screenScale);
         }
+    }
+
+    /** How far the shadow of a glyph reaches past it: the blur, plus how far it is offset. */
+    private static int shadowPadding(QtFontStyle style) {
+        return (int) Math.ceil(style.shadowBlurRadius()) +
+               (int) Math.ceil(Math.max(Math.abs(style.shadowHorizontalOffset()),
+                       Math.abs(style.shadowVerticalOffset()))) + 2;
     }
 
     private void preRenderLabelShadow(HintPaintLayer layer,
@@ -2117,14 +2938,22 @@ public final class HintMeshRenderer {
             return;
         }
         QtFontStyle shadowStyle = style.defaultStyle();
+        List<Rectangle> ink = new ArrayList<>();
+        for (HintLabel label : labels)
+            ink.add(new Rectangle(label.x, label.y, label.width, label.height));
+        if (!layer.fitToInk(ink, shadowPadding(shadowStyle), containerWidth, containerHeight))
+            return;
+        int left = layer.originX, top = layer.originY;
+        int width = layer.width(), height = layer.height();
         // Render labels into a source image with forced opaque colors.
-        QImage sourceImage = new QImage(containerWidth, containerHeight,
+        QImage sourceImage = new QImage(width, height,
                 QImage.Format.Format_ARGB32_Premultiplied);
         setQImageDpiForScreen(sourceImage, screenScale);
         QColor fillColor = new QColor(0, 0, 0, 0);
         sourceImage.fill(fillColor);
         fillColor.dispose();
         QPainter srcPainter = new QPainter(sourceImage);
+        srcPainter.translate(-left, -top);
         for (HintLabel label : labels) {
             label.paintOpaque(srcPainter);
         }
@@ -2132,11 +2961,11 @@ public final class HintMeshRenderer {
         srcPainter.dispose();
         StackedShadowEffect.ShadowImage shadow = StackedShadowEffect.renderShadowOnly(sourceImage, shadowStyle.shadowColor(),
                 shadowStyle.shadowBlurRadius(), shadowStyle.shadowHorizontalOffset(),
-                shadowStyle.shadowVerticalOffset(), containerWidth, containerHeight);
+                shadowStyle.shadowVerticalOffset(), width, height);
         QImage shadowImage = StackedShadowEffect.bakeStacking(shadow.image(), shadowStyle.shadowStackCount());
         QPixmap shadowPixmap = QPixmap.fromImage(shadowImage);
         layer.setShadowPixmap(shadowPixmap,
-                shadow.x(), shadow.y());
+                left + shadow.x(), top + shadow.y());
         shadowImage.dispose();
     }
 
@@ -2233,14 +3062,97 @@ public final class HintMeshRenderer {
 
         private final List<HintBox> boxes;
         private final List<HintLabel> labels;
+        private final BiConsumer<HintBox, QPainter> boxPainter;
+        /** Where the layer sits when it covers only its ink; everything it paints shifts by it. */
+        private int originX, originY;
         // Pre-rendered shadow-only pixmap (null if no shadow or opaque text).
         private QPixmap shadowPixmap;
         private int shadowPixmapX, shadowPixmapY;
+        private QRect crop;
+        // The interrupted grids' borders, drawn beneath this layer's own so they can shrink with their
+        // content (their own crop) while these boxes stay put.
+        private List<OutgoingBorders> outgoing = List.of();
+        private QRect outgoingCrop;
 
         HintPaintLayer(QWidget parent, List<HintBox> boxes, List<HintLabel> labels) {
+            this(parent, boxes, labels, HintBox::paint);
+        }
+
+        HintPaintLayer(QWidget parent, List<HintBox> boxes, List<HintLabel> labels,
+                       BiConsumer<HintBox, QPainter> boxPainter) {
             super(parent);
             this.boxes = boxes;
             this.labels = labels;
+            this.boxPainter = boxPainter;
+        }
+
+        /**
+         * Covers {@code ink} (in container coordinates, padded) instead of the whole container,
+         * and shifts what it paints to match. A drop shadow effect blurs the layer's whole
+         * surface, and a hint mesh spanning a screen puts very little ink on most of it.
+         * Returns whether the layer was fitted: it is not when there is no ink to fit to.
+         */
+        boolean fitToInk(List<Rectangle> ink, int padding, int containerWidth,
+                         int containerHeight) {
+            if (ink.isEmpty())
+                return false;
+            Rectangle bounds = Rectangle.union(ink);
+            int left = Math.max(0, bounds.x() - padding);
+            int top = Math.max(0, bounds.y() - padding);
+            int right = Math.min(containerWidth, bounds.x() + bounds.width() + padding);
+            int bottom = Math.min(containerHeight, bounds.y() + bounds.height() + padding);
+            if (right <= left || bottom <= top)
+                return false;
+            originX = left;
+            originY = top;
+            setGeometry(left, top, right - left, bottom - top);
+            return true;
+        }
+
+        void setOutgoing(List<OutgoingBorders> outgoing) {
+            this.outgoing = outgoing;
+            if (outgoing.isEmpty() && outgoingCrop != null) {
+                outgoingCrop.dispose();
+                outgoingCrop = null;
+            }
+            update();
+        }
+
+        /** Clips everything this layer draws, its own borders and the outgoing ones, to {@code r}. */
+        void clipAll(QRect r) {
+            setCrop(r);
+            if (!outgoing.isEmpty())
+                setOutgoingCrop(r);
+        }
+
+        void setOutgoingCrop(QRect r) {
+            outgoingCrop = replaceCrop(outgoingCrop, r);
+        }
+
+        void setCrop(QRect r) {
+            crop = replaceCrop(crop, r);
+        }
+
+        /** Disposes {@code current} and returns a copy of {@code r}, repainting the band between the
+         *  two (the whole layer on the first crop, to clear any full paint before it). update(), not
+         *  repaint(): repaint() flushes immediately, so a container's Clear would reach the screen
+         *  before the border layer repaints on top, blanking the border lines for a frame. */
+        private QRect replaceCrop(QRect current, QRect r) {
+            QRect newCrop = new QRect(r);
+            QRect dirty = current != null ? newCrop.united(current) : rect();
+            if (current != null)
+                current.dispose();
+            update(dirty);
+            dirty.dispose();
+            return newCrop;
+        }
+
+        void clearCrop() {
+            if (crop == null)
+                return;
+            crop.dispose();
+            crop = null;
+            repaint();
         }
 
         void setShadowPixmap(QPixmap shadowPixmap, int x, int y) {
@@ -2251,18 +3163,58 @@ public final class HintMeshRenderer {
             this.shadowPixmapY = y;
         }
 
+        void disposeShadowPixmap() {
+            if (shadowPixmap == null)
+                return;
+            shadowPixmap.dispose();
+            shadowPixmap = null;
+        }
+
         @Override
         protected void paintEvent(QPaintEvent event) {
+            long before = System.nanoTime();
+            paintLayer(event);
+            long durationMillis = (System.nanoTime() - before) / 1000000;
+            if (durationMillis >= SLOW_PAINT_MS && !preWarming)
+                logger.debug("Painted a " + width() + "x" + height() + " hint layer of " +
+                             boxes.size() + " boxes and " + labels.size() +
+                             " labels in " + durationMillis + "ms");
+        }
+
+        private void paintLayer(QPaintEvent event) {
             QPainter painter = new QPainter(this);
-            for (HintBox box : boxes) {
-                box.paint(painter);
+            if (originX != 0 || originY != 0)
+                painter.translate(-originX, -originY);
+            if (!outgoing.isEmpty() && outgoingCrop != null) {
+                QRect outgoingDirty = outgoingCrop.intersected(event.rect());
+                QRegion dirtyRegion = new QRegion(outgoingDirty);
+                for (OutgoingBorders outgoingBorders : outgoing) {
+                    Rectangle c = outgoingBorders.covered();
+                    QRect coveredRect = new QRect(c.x(), c.y(), c.width(), c.height());
+                    QRegion covered = new QRegion(coveredRect);
+                    QRegion visible = dirtyRegion.subtracted(covered);
+                    painter.setClipRegion(visible);
+                    for (HintBox box : outgoingBorders.boxes())
+                        box.paintBorder(painter);
+                    visible.dispose();
+                    covered.dispose();
+                    coveredRect.dispose();
+                }
+                painter.setClipping(false);
+                dirtyRegion.dispose();
+                outgoingDirty.dispose();
             }
-            if (shadowPixmap != null) {
+            if (crop != null) {
+                QRect clip = crop.intersected(event.rect());
+                painter.setClipRect(clip);
+                clip.dispose();
+            }
+            for (HintBox box : boxes)
+                boxPainter.accept(box, painter);
+            if (shadowPixmap != null)
                 painter.drawPixmap(shadowPixmapX, shadowPixmapY, shadowPixmap);
-            }
-            for (HintLabel label : labels) {
+            for (HintLabel label : labels)
                 label.paint(painter);
-            }
             painter.end();
             painter.dispose();
         }
@@ -2287,7 +3239,7 @@ public final class HintMeshRenderer {
         if (!showingHintMesh) // Invisible hint mesh.
             return;
         Map<Screen, List<Hint>> hintsByScreen = hintsByScreen(List.of(hint), screens);
-        if (hintsByScreen.isEmpty()) // Matched hint is off-screen (grid drilled past an edge): nothing to animate.
+        if (hintsByScreen.isEmpty()) // Matched hint is off-screen (grid drilled past an edge): nothing to animateTransition.
             return;
         Screen screen = hintsByScreen.keySet().iterator().next();
         HintMeshWindow hintMeshWindow = hintMeshWindows.get(screen);
@@ -2305,19 +3257,28 @@ public final class HintMeshRenderer {
         hintMeshEndAnimation = true;
         QRect hintBoxGeometry =
                 hintBoxGeometriesByHintMeshKey.get(lastHintMeshKey).get(hint.keySequence());
-        QWidget container = (QWidget) hintMeshWindow.window.children().getLast();
-        QPixmap pixmap = container.grab(hintBoxGeometry); // This is an expensive operation.
-//         pixmap.save("screenshot.png", "PNG");
+        QWidget container = containers(hintMeshWindow.window).getLast();
+        QRect containerGeom = container.geometry();
+        int boxWindowX = containerGeom.x() + hintBoxGeometry.x();
+        int boxWindowY = containerGeom.y() + hintBoxGeometry.y();
+        containerGeom.dispose();
+        // Grab the box's fill and label from the container, not the composited window: the border
+        // layer is clipped in lockstep by clipMatchCropBorderLayer, so grabbing borders here too
+        // would draw them twice (doubled opacity). Keep the extra right/bottom margin (a cell's
+        // right/bottom border lines are its neighbours', just past its rect) so the crop's target
+        // extent covers them and the clipped layer keeps all four borders.
+        int boxBorderThickness = (int) Math.round(style.boxBorderThickness());
+        QRect containerBoxRect = new QRect(hintBoxGeometry.x(), hintBoxGeometry.y(),
+                hintBoxGeometry.width() + boxBorderThickness,
+                hintBoxGeometry.height() + boxBorderThickness);
+        QPixmap pixmap = container.grab(containerBoxRect); // Expensive.
+        containerBoxRect.dispose();
         HintMesh hintMesh =
                 new HintMesh.HintMeshBuilder(lastHintMeshKey).hints(List.of(hint))
                                                              .build();
-        QRect containerGeom = container.geometry();
         PixmapAndPosition pixmapAndPosition =
-                new PixmapAndPosition(pixmap,
-                        containerGeom.x() + hintBoxGeometry.x(),
-                        containerGeom.y() + hintBoxGeometry.y(), hintMesh,
+                new PixmapAndPosition(pixmap, boxWindowX, boxWindowY, null, hintMesh,
                         hintMeshWindow.window.x(), hintMeshWindow.window.y());
-        containerGeom.dispose();
         setHintMeshWindow(hintMeshWindow, hintMesh, -1, style, false, pixmapAndPosition);
     }
 

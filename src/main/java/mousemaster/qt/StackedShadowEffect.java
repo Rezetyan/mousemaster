@@ -9,9 +9,10 @@ import io.qt.gui.QImage;
 import io.qt.gui.QPainter;
 import io.qt.gui.QPixmap;
 import io.qt.gui.QTransform;
-import io.qt.widgets.QGraphicsDropShadowEffect;
 import io.qt.widgets.QGraphicsPixmapItem;
 import io.qt.widgets.QGraphicsScene;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.nio.ByteBuffer;
 
@@ -20,10 +21,19 @@ import java.nio.ByteBuffer;
  * stronger effect) and lets subclasses redraw the source over the shadow. The shadow
  * baking helpers are shared by the indicator and the hint labels.
  */
-public class StackedShadowEffect extends QGraphicsDropShadowEffect {
+public class StackedShadowEffect extends QtDropShadowEffect {
+
+    private static final Logger logger = LoggerFactory.getLogger(StackedShadowEffect.class);
+
+    private static final long SLOW_DRAW_MS = 5;
 
     private int stackCount;
     private boolean transparencyOnly;
+    private boolean preWarming;
+
+    public void setPreWarming(boolean preWarming) {
+        this.preWarming = preWarming;
+    }
 
     public void setStackCount(int stackCount) {
         this.stackCount = stackCount;
@@ -35,12 +45,20 @@ public class StackedShadowEffect extends QGraphicsDropShadowEffect {
 
     @Override
     protected void draw(QPainter painter) {
+        long before = System.nanoTime();
+        drawShadow(painter);
+        long durationMillis = (System.nanoTime() - before) / 1000000;
+        if (durationMillis >= SLOW_DRAW_MS && !preWarming)
+            logger.debug("Blurred a shadow in " + durationMillis + "ms");
+    }
+
+    private void drawShadow(QPainter painter) {
         if (transparencyOnly) {
             redrawSourceOverShadow(painter);
             return;
         }
         if (stackCount <= 1) {
-            super.draw(painter);
+            drawBlurredShadow(painter);
             redrawSourceOverShadow(painter);
             return;
         }
@@ -67,7 +85,6 @@ public class StackedShadowEffect extends QGraphicsDropShadowEffect {
         painter.setWorldTransform(savedTransform);
         savedTransform.dispose();
         identity.dispose();
-        sourceImage.dispose();
         sourcePixmap.dispose();
         sourceOffset.dispose();
         drawSource(painter);
@@ -83,7 +100,8 @@ public class StackedShadowEffect extends QGraphicsDropShadowEffect {
     /**
      * Intensifies an image by computing the closed-form result of compositing
      * it on top of itself stackCount times (premultiplied alpha geometric series).
-     * Returns a new QImage (caller must dispose the original if different).
+     * Consumes {@code image}: it is returned as is, or disposed and replaced by the
+     * intensified one. Dispose the returned image, never the argument.
      */
     public static QImage bakeStacking(QImage image, int stackCount) {
         if (stackCount <= 1)
@@ -117,6 +135,10 @@ public class StackedShadowEffect extends QGraphicsDropShadowEffect {
         return new QImage(pixels, w, h, QImage.Format.Format_ARGB32_Premultiplied);
     }
 
+    /**
+     * Renders the shadow {@code sourceImage} casts, with the source itself subtracted out.
+     * Consumes {@code sourceImage}. Dispose the returned image, never the argument.
+     */
     public static ShadowImage renderShadowOnly(
             QImage sourceImage, QColor shadowColor, double blurRadius,
             double horizontalOffset, double verticalOffset,
@@ -164,12 +186,15 @@ public class StackedShadowEffect extends QGraphicsDropShadowEffect {
         int srcOffY = -boundsY;
         int overlapW = Math.min(containerWidth, boundsW - srcOffX);
         int overlapH = Math.min(containerHeight, boundsH - srcOffY);
+        // A row of the source at a time: taking it byte by byte out of its buffer costs more than
+        // the subtraction itself, there being tens of millions of them.
+        byte[] sourceRow = new byte[overlapW * 4];
         for (int py = 0; py < overlapH; py++) {
             int resultRowStart = (py + srcOffY) * resultBytesPerLine + srcOffX * 4;
-            int sourceRowStart = py * sourceBytesPerLine;
-            for (int i = 0; i < overlapW * 4; i++) {
+            sourceBuf.get(py * sourceBytesPerLine, sourceRow, 0, sourceRow.length);
+            for (int i = 0; i < sourceRow.length; i++) {
                 int c = shadowBytes[resultRowStart + i] & 0xFF;
-                int s = sourceBuf.get(sourceRowStart + i) & 0xFF;
+                int s = sourceRow[i] & 0xFF;
                 shadowBytes[resultRowStart + i] = (byte) Math.max(0, c - s);
             }
         }

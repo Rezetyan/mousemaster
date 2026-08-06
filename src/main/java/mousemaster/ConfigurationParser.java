@@ -166,7 +166,7 @@ public class ConfigurationParser {
                       .outlineOpacity(0.5d);
             decoration.fontStyle().spacingPercent(0.7d);
             decoration.fontStyle().defaultFontStyle().shadow()
-                      .blurRadius(0d).hexColor("#000000").opacity(0d)
+                      .blurRadius(10d).hexColor("#FFFFFF").opacity(0d)
                       .horizontalOffset(0d).verticalOffset(0d).stackCount(1);
         }
         hintMesh.eatUnusedSelectionKeys(true);
@@ -263,6 +263,9 @@ public class ConfigurationParser {
                 new HideCursorBuilder().enabled(false).idleDuration(Duration.ZERO);
         ZoomConfigurationBuilder zoom = new ZoomConfigurationBuilder();
         zoom.percent(1.0)
+            .areaSizeSource(ZoomAreaSizeSource.PERCENT)
+            .areaWidthPercent(1.0)
+            .areaHeightPercent(1.0)
             .center(ZoomCenter.SCREEN_CENTER)
             .animationEnabled(false)
             .animationEasing(new Easing.Smootherstep())
@@ -304,7 +307,7 @@ public class ConfigurationParser {
                 new Property<>("mutate-mode", Map.of()),
                 new Property<>("set-variable", Map.of()),
                 new Property<>("unset-variable", Map.of()),
-                new Property<>("clear-variables", Map.of()),
+                new Property<>("reset-variables", Map.of()),
                 new Property<>("noop", Map.of())
         ).collect(Collectors.toMap(property -> property.propertyKey.propertyName, Function.identity()));
         // @formatter:on
@@ -358,6 +361,7 @@ public class ConfigurationParser {
         ComboMoveDuration defaultComboMoveDuration =
                 new ComboMoveDuration(Duration.ZERO, null);
         int maxPositionHistorySize = 16;
+        Set<String> initiallySetVariables = new HashSet<>();
         Map<String, ModeBuilder> modeByName = new HashMap<>();
         Map<PropertyKey, Property<?>> propertyByKey = new HashMap<>();
         Set<PropertyKey> nonRootPropertyKeys = new HashSet<>();
@@ -398,6 +402,16 @@ public class ConfigurationParser {
             }
             else if (propertyKey.equals("hide-console")) {
                 hideConsole = Boolean.parseBoolean(propertyValue);
+                continue;
+            }
+            else if (propertyKey.startsWith("variable.")) {
+                if (!propertyValue.equals("true") && !propertyValue.equals("false"))
+                    throw new IllegalArgumentException(
+                            "Invalid property value in " + propertyKey + "=" +
+                            propertyValue + ": should be true or false");
+                if (propertyValue.equals("true"))
+                    initiallySetVariables.add(
+                            propertyKey.substring("variable.".length()));
                 continue;
             }
             // a-mode.hint.grid-cell-width
@@ -561,7 +575,8 @@ public class ConfigurationParser {
                                     .collect(Collectors.toSet());
         return new Configuration(maxPositionHistorySize,
                 new ModeMap(modes), logLevel, logRedactKeys, logToFile, hideConsole,
-                forcedActiveAndConfigurationKeyboardLayouts.forcedActiveKeyboardLayout);
+                forcedActiveAndConfigurationKeyboardLayouts.forcedActiveKeyboardLayout,
+                Set.copyOf(initiallySetVariables));
     }
 
     private static List<Combo> deriveSelectCombosFromHintSelectionKeys(ModeBuilder mode,
@@ -1515,9 +1530,9 @@ public class ConfigurationParser {
                             allVariableNames);
                 }
             }
-            case "clear-variables" -> {
-                mode.comboMap.clearVariables.parseReferenceOr(propertyKey, propertyValue,
-                        commandsByCombo -> setCommand(mode.comboMap.clearVariables.builder, propertyValue, new Command.ClearVariables(), propertyKey, defaultComboMoveDuration, keyAliases, appAliases, keyResolver, allVariableNames),
+            case "reset-variables" -> {
+                mode.comboMap.resetVariables.parseReferenceOr(propertyKey, propertyValue,
+                        commandsByCombo -> setCommand(mode.comboMap.resetVariables.builder, propertyValue, new Command.ResetVariables(), propertyKey, defaultComboMoveDuration, keyAliases, appAliases, keyResolver, allVariableNames),
                         childPropertiesByParentProperty, nonRootPropertyKeys);
             }
             // @formatter:on
@@ -1720,24 +1735,32 @@ public class ConfigurationParser {
             // Match: <mode-name>.set-variable.<variable-name>=...
             Pattern setVarPattern = Pattern.compile("[^.]+-mode\\.set-variable\\.([^.]+)");
             Matcher setVarMatcher = setVarPattern.matcher(propertyKey);
-            if (setVarMatcher.matches()) {
-                String variableName = setVarMatcher.group(1);
-                if (BuiltInVariable.NAMES.contains(variableName))
-                    throw new IllegalArgumentException(
-                            "Variable name '" + variableName +
-                            "' is a built-in variable and cannot be set");
-                if (keyAliases.containsKey(variableName))
-                    throw new IllegalArgumentException(
-                            "Variable name '" + variableName +
-                            "' collides with a key alias name");
-                if (Key.tryOfName(variableName) != null)
-                    throw new IllegalArgumentException(
-                            "Variable name '" + variableName +
-                            "' collides with a key name");
-                variableNames.add(variableName);
-            }
+            if (setVarMatcher.matches())
+                variableNames.add(checkedVariableName(setVarMatcher.group(1), keyAliases));
+            // variable.<name>=true|false declares one too, so a variable no combo ever sets is still
+            // a variable a precondition can test.
+            else if (propertyKey.startsWith("variable."))
+                variableNames.add(checkedVariableName(
+                        propertyKey.substring("variable.".length()), keyAliases));
         }
         return variableNames;
+    }
+
+    private static String checkedVariableName(String variableName,
+                                              Map<String, KeyAlias> keyAliases) {
+        if (BuiltInVariable.NAMES.contains(variableName))
+            throw new IllegalArgumentException(
+                    "Variable name '" + variableName +
+                    "' is a built-in variable and cannot be set");
+        if (keyAliases.containsKey(variableName))
+            throw new IllegalArgumentException(
+                    "Variable name '" + variableName +
+                    "' collides with a key alias name");
+        if (Key.tryOfName(variableName) != null)
+            throw new IllegalArgumentException(
+                    "Variable name '" + variableName +
+                    "' collides with a key name");
+        return variableName;
     }
 
     private static Aliases parseAliases(List<String> properties) {
@@ -1799,7 +1822,7 @@ public class ConfigurationParser {
     private static KeyboardLayout parseKeyboardLayout(String layoutName) {
         KeyboardLayout layout = KeyboardLayout.keyboardLayoutByShortName.get(layoutName);
         if (layout == null) {
-            layout = KeyboardLayout.keyboardLayoutByIdentifier.get(layoutName);
+            layout = KeyboardLayout.keyboardLayout(layoutName, null);
             if (layout == null)
                 throw new IllegalArgumentException(
                         "Invalid keyboard layout: " + layoutName +
@@ -1874,7 +1897,12 @@ public class ConfigurationParser {
                     // No op.
                 }
                 case UI -> {
-                    // No op.
+                    if (hintMeshType.gridArea().source() ==
+                        HintGridAreaSizeSource.LAST_SELECTED_HINT_CELL)
+                        throw new IllegalArgumentException(
+                                "Invalid definition of hint for " + mode.modeName +
+                                ": hint.type=ui expects hint.grid-area to be one of " +
+                                List.of("active-window", "active-screen", "all-screens"));
                 }
             }
         }
@@ -2200,6 +2228,9 @@ public class ConfigurationParser {
         return switch (key) {
             // @formatter:off
             case "percent" -> ModePropertyHandler.of(prefix.append("percent"), v -> parseDouble(v, true, 1, 100), v -> zoom.percent(v));
+            case "area-size-source" -> ModePropertyHandler.of(prefix.append("areaSize", "source"), v -> parseZoomAreaSizeSource("zoom.area-size-source", v), v -> zoom.areaSizeSource(v));
+            case "area-width-percent" -> ModePropertyHandler.of(prefix.append("areaSize", "widthPercent"), v -> parseNonZeroPercent(v, 100), v -> zoom.areaWidthPercent(v));
+            case "area-height-percent" -> ModePropertyHandler.of(prefix.append("areaSize", "heightPercent"), v -> parseNonZeroPercent(v, 100), v -> zoom.areaHeightPercent(v));
             case "center" -> ModePropertyHandler.of(prefix.append("center"), v -> parseZoomCenter("zoom.center", v), v -> zoom.center(v));
             case "animation-enabled" -> ModePropertyHandler.of(prefix.append("animationEnabled"), v -> Boolean.parseBoolean(v), v -> zoom.animationEnabled(v));
             case "animation-easing" -> ModePropertyHandler.of(prefix.append("animationEasing"), v -> parseEasing(v), v -> zoom.animationEasing(v));
@@ -2356,14 +2387,19 @@ public class ConfigurationParser {
                                 currentType.getClass().getSimpleName());
                     };
                     case POSITION_HISTORY -> new HintMeshType.HintPositionHistory();
-                    case UI -> new HintMeshType.UiHintMesh();
+                    case UI -> (Object) (Function<Object, Object>) currentType ->
+                            currentType instanceof HintMeshType.UiHintMesh uiHintMesh ?
+                                    uiHintMesh : new HintMeshType.UiHintMesh(
+                                    new HintGridArea(new HintGridAreaSize(
+                                            HintGridAreaSizeSource.ACTIVE_SCREEN, 1, 1),
+                                            HintGridAreaCenter.SCREEN_CENTER));
                 };
             }, v -> hintMeshBuilder.type().type(parseHintMeshTypeType("hint.type", v)));
             // Grid area = size + center. Mutations set the record component directly
             // (the mutator keeps the sibling component), so no Function is needed.
             case "grid-area" -> ModePropertyHandler.of(prefix.append("type", "area", "size", "source"), v -> parseHintGridAreaSizeSource("hint.grid-area", v), v -> hintMeshBuilder.type().gridArea().source(v));
-            case "grid-area-width-percent" -> ModePropertyHandler.of(prefix.append("type", "area", "size", "widthPercent"), v -> parseNonZeroPercent(v, 2), v -> hintMeshBuilder.type().gridArea().widthPercent(v));
-            case "grid-area-height-percent" -> ModePropertyHandler.of(prefix.append("type", "area", "size", "heightPercent"), v -> parseNonZeroPercent(v, 2), v -> hintMeshBuilder.type().gridArea().heightPercent(v));
+            case "grid-area-width-percent" -> ModePropertyHandler.of(prefix.append("type", "area", "size", "widthPercent"), v -> parseNonZeroPercent(v, 100), v -> hintMeshBuilder.type().gridArea().widthPercent(v));
+            case "grid-area-height-percent" -> ModePropertyHandler.of(prefix.append("type", "area", "size", "heightPercent"), v -> parseNonZeroPercent(v, 100), v -> hintMeshBuilder.type().gridArea().heightPercent(v));
             case "grid-area-center" -> ModePropertyHandler.of(prefix.append("type", "area", "center"), v -> parseHintGridAreaCenter("hint.grid-area-center", v), v -> hintMeshBuilder.type().gridArea().center(v));
             // Deprecated alias for grid-area-center.
             case "active-screen-grid-area-center" -> ModePropertyHandler.of(prefix.append("type", "area", "center"), v -> parseHintGridAreaCenter("hint.active-screen-grid-area-center", v), v -> hintMeshBuilder.type().gridArea().center(v));
@@ -2800,6 +2836,17 @@ public class ConfigurationParser {
         };
     }
 
+    private static ZoomAreaSizeSource parseZoomAreaSizeSource(String propertyKey, String propertyValue) {
+        return switch (propertyValue) {
+            case "percent" -> ZoomAreaSizeSource.PERCENT;
+            case "last-selected-hint-cell" -> ZoomAreaSizeSource.LAST_SELECTED_HINT_CELL;
+            default -> throw new IllegalArgumentException(
+                    "Invalid property value in " + propertyKey + "=" + propertyValue +
+                    ": expected one of " +
+                    List.of("percent", "last-selected-hint-cell"));
+        };
+    }
+
     private static void extendVelocity(
             VelocityConfiguration.VelocityConfigurationBuilder builder,
             VelocityConfiguration.VelocityConfigurationBuilder parent) {
@@ -3032,6 +3079,12 @@ public class ConfigurationParser {
                     ZoomConfigurationBuilder parent = (ZoomConfigurationBuilder) parent_;
                     if (builder.percent() == null)
                         builder.percent(parent.percent());
+                    if (builder.areaSizeSource() == null)
+                        builder.areaSizeSource(parent.areaSizeSource());
+                    if (builder.areaWidthPercent() == null)
+                        builder.areaWidthPercent(parent.areaWidthPercent());
+                    if (builder.areaHeightPercent() == null)
+                        builder.areaHeightPercent(parent.areaHeightPercent());
                     if (builder.center() == null)
                         builder.center(parent.center());
                     if (builder.animationEnabled() == null)
@@ -3525,7 +3578,7 @@ public class ConfigurationParser {
         Property<Map<Combo, List<Command>>> noop;
         Property<Map<Combo, List<Command>>> setVariable;
         Property<Map<Combo, List<Command>>> unsetVariable;
-        Property<Map<Combo, List<Command>>> clearVariables;
+        Property<Map<Combo, List<Command>>> resetVariables;
 
         List<Combo> hintSelectCombos;
         List<Combo> hintUnselectCombos;
@@ -3557,7 +3610,7 @@ public class ConfigurationParser {
             noop = new ComboMapProperty("noop", modeName, propertyByKey);
             setVariable = new ComboMapProperty("set-variable", modeName, propertyByKey);
             unsetVariable = new ComboMapProperty("unset-variable", modeName, propertyByKey);
-            clearVariables = new ComboMapProperty("clear-variables", modeName, propertyByKey);
+            resetVariables = new ComboMapProperty("reset-variables", modeName, propertyByKey);
         }
 
           public void hintSelectCombos(List<Combo> combos) {
@@ -3646,7 +3699,7 @@ public class ConfigurationParser {
             add(commandsByCombo, noop.builder);
             add(commandsByCombo, setVariable.builder);
             add(commandsByCombo, unsetVariable.builder);
-            add(commandsByCombo, clearVariables.builder);
+            add(commandsByCombo, resetVariables.builder);
             return commandsByCombo;
         }
 

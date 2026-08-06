@@ -260,6 +260,14 @@ hint-mode.unset-variable.iszoom=_{iszoom} +z
 hint-mode.zoom.percent=1 | _{iszoom} -> 30
 ```
 
+A variable starts false. `variable.<name>` (a global property) gives it the value it starts with, and
+declares it, so a variable that only a `variable.` line ever sets can still be tested. `reset-variables`
+and reloading the configuration both return every variable to the value it starts with.
+
+```properties
+variable.iszoom=true
+```
+
 When mutating an indicator or hint font property, related properties are automatically updated. For example, mutating `font-color` also mutates `selected-font-color`, `focused-font-color`, and the corresponding prefix variants (unless they were explicitly set in the configuration). Mutating `indicator.idle.color` also mutates `move`, `wheel`, `mouse-press`, etc.
 
 ### Mouse properties
@@ -503,16 +511,17 @@ hint-mode.hint.type=grid
 The **`type`** property determines what hints are displayed:
 - `grid`: Displays a grid of hints laid out across the screen
 - `position-history`: Displays discrete absolutely positioned hints at previously saved positions (see [Position history](#position-history))
-- `ui`: Displays hints at interactive UI elements of the active window
+- `ui`: Displays hints at interactive UI elements (see [UI hints](#ui-hints))
 
 ### UI hints
 
 UI hints use the Windows UI Automation API to detect interactive elements (buttons, links,
-text fields, checkboxes, etc.) in the active window and display a hint label on each one.
+text fields, checkboxes, etc.) and display a hint label on each one.
 Unlike grid hints, UI hints are positioned based on the UI elements' locations.
 
 ```properties
 ui-hint-mode.hint.type=ui
+ui-hint-mode.hint.grid-area=active-screen
 ui-hint-mode.hint.selection-keys=selectionkey
 ui-hint-mode.hint.select=+selectionkey
 ui-hint-mode.hint.undo=backspace
@@ -526,6 +535,23 @@ ui-hint-mode.hint.cell-horizontal-padding=8
 ui-hint-mode.hint.cell-vertical-padding=0
 ui-hint-mode.hint.box-border-radius=3
 ```
+
+**`grid-area`** selects the windows the elements are looked for in (default
+`active-screen`, the same default as for a grid):
+- `active-screen`: Every visible window on the screen with the mouse cursor
+- `all-screens`: Every visible window on every connected screen
+- `active-window`: The active window, and its popups (menus, dropdowns, dialogs). A popup
+  is hinted even where it extends past the window.
+
+With `active-screen` and `all-screens`, elements are cropped to that region, and elements
+covered by a window drawn over theirs are left out, so a hint is only shown where the
+click it performs would reach the element. Windows of another virtual desktop and
+suspended apps are left out. Scanning several windows takes longer than scanning one: the
+hints appear once the scan is over, mousemaster stays responsive in the meantime.
+
+The size and center properties of the grid area (`grid-area-width-percent`,
+`grid-area-height-percent`, `grid-area-center`) do not apply to UI hints, and
+`grid-area=last-selected-hint-cell` is not supported.
 
 UI hints use the same appearance properties as other hint types (`box-*`, `font-*`, etc.).
 The `cell-horizontal-padding` and `cell-vertical-padding` properties are particularly useful
@@ -557,6 +583,8 @@ The grid area is two independent settings: **`grid-area`** sets the area's *size
   - `active-window`: The currently active window
   - `all-screens`: Every connected screen (one grid per screen — `grid-area-center` does not apply)
   - `last-selected-hint-cell`: The cell of the last selected hint (for a recursive grid)
+
+  `grid-area` also selects what `hint.type=ui` scans (see [UI hints](#ui-hints)).
 
 - **`grid-area-width-percent`** / **`grid-area-height-percent`**: Scale the area to a
   fraction of that region, keeping it centered on `grid-area-center` (default `1.0`).
@@ -834,7 +862,7 @@ hint1-mode.hint.mouse-movement=no-movement
 hint2-mode.hint.type=grid
 hint2-mode.hint.grid-area=active-screen
 # Center on last selected hint
-hint2-mode.hint.active-screen-grid-area-center=last-selected-hint
+hint2-mode.hint.grid-area-center=last-selected-hint
 # 3x8 grid
 hint2-mode.hint.grid-max-row-count=3
 hint2-mode.hint.grid-max-column-count=8
@@ -1005,9 +1033,9 @@ grid-mode.move-to-grid-center=+space
   - Useful for quick centering after grid manipulation
   - Example: `move-to-grid-center` places the mouse at the grid's center point
 
-### Grid navigation workflow
+### Recursive grid navigation workflow
 
-A typical grid navigation workflow:
+A typical recursive grid navigation workflow:
 
 1. Enter grid mode (divides screen into a 2×2 grid)
 2. Use shrink commands to narrow down to the target area
@@ -1020,7 +1048,7 @@ A typical grid navigation workflow:
 # Enter grid mode from normal mode
 normal-mode.to.grid-mode=+g
 
-# Option 1: Grid navigation with WASD keys
+# Option 1: Recursive grid navigation with WASD keys
 grid-mode.shrink-grid.up=+w
 grid-mode.shrink-grid.down=+s
 grid-mode.shrink-grid.left=+a
@@ -1046,7 +1074,7 @@ grid-mode.to.normal-mode=+escape
 Alternatively, you could use arrow keys instead of WASD:
 
 ```properties
-# Option 2: Grid navigation with arrow keys
+# Option 2: Recursive grid navigation with arrow keys
 grid-mode.shrink-grid.up=+uparrow
 grid-mode.shrink-grid.down=+downarrow
 grid-mode.shrink-grid.left=+leftarrow
@@ -1301,7 +1329,8 @@ The following keyboard layouts are currently exposed and can be referenced in th
 - fr-azerty
 - de-qwertz
 - it-qwerty
-- jp-kana
+- jp-kana-jis
+- jp-kana-ansi
 - pt-qwerty-abnt2
 - ru-jcuken
 - es-qwerty

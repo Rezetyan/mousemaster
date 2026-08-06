@@ -32,12 +32,13 @@ public class HintManager implements ModeListener, MousePositionListener {
     private final List<Point> positionHistory = new ArrayList<>();
     private final int maxPositionHistorySize;
     private Point lastSelectedHintPoint;
-    // Recursive (last-selected-hint-cell) grid levels: each holds the selected
-    // cell and the area it rendered, frozen so back navigation restores that view.
+    private Rectangle lastSelectedHintCell;
+    // One level per last-selected-hint-cell drill-down step. The area is frozen at push
+    // time so going back restores the view that step rendered.
     private final Deque<CellGridLevel> cellGridLevelStack = new ArrayDeque<>();
     private Rectangle pendingSelectedCell;
 
-    private record CellGridLevel(Rectangle cell, Rectangle area) {
+    private record CellGridLevel(String modeName, Rectangle cell, Rectangle area) {
     }
     /**
      * Used for deterministic hint key sequences.
@@ -91,6 +92,111 @@ public class HintManager implements ModeListener, MousePositionListener {
         this.modeController = modeController;
     }
 
+    private static final int maxHintMeshVariantBranchCount = 12;
+    private static final int minPreWarmedHintCount = 1000;
+
+    /** Builds and caches the meshes that are slow to build. */
+    public void preWarmHintMeshes(ModeMap modeMap) {
+        long before = System.nanoTime();
+        Set<HintMesh> warmed = new HashSet<>();
+        for (Mode mode : modeMap.modes()) {
+            if (!isVisibleScreenHintMesh(mode.hintMesh()))
+                continue;
+            for (Screen screen : screenManager.screens()) {
+                Rectangle screenRectangle = screen.rectangle();
+                Zoom zoom = new Zoom(mode.zoom().percent(null, screenRectangle),
+                        screenRectangle.center(), screenRectangle);
+                for (HintMeshConfiguration configuration : hintMeshVariants(mode)) {
+                    HintMesh hintMesh = buildHintMesh(configuration, mode.zoom(), zoom,
+                            ViewportFilter.of(screen), null, screen);
+                    if (!hintMesh.visible() ||
+                        hintMesh.hints().size() < minPreWarmedHintCount)
+                        continue;
+                    if (warmed.add(hintMesh))
+                        overlay.preWarmHintMesh(hintMesh, zoom);
+                }
+            }
+        }
+        if (!warmed.isEmpty())
+            logger.debug("Pre-warmed " + warmed.size() + " hint meshes in " +
+                         (long) ((System.nanoTime() - before) / 1e6) + "ms");
+    }
+
+    /** The mode's hint mesh configuration and every distinct one its precondition-only
+     *  mutations produce. */
+    private static List<HintMeshConfiguration> hintMeshVariants(Mode mode) {
+        List<Combo> mutatingCombos = new ArrayList<>();
+        Set<String> variableNames = new TreeSet<>();
+        List<ComboPrecondition.ComboKeyPrecondition> keyPreconditions = new ArrayList<>();
+        for (var entry : mode.comboMap().commandsByCombo().entrySet()) {
+            Combo combo = entry.getKey();
+            if (!combo.sequence().isEmpty())
+                continue;
+            for (Command command : entry.getValue()) {
+                if (!(command instanceof Command.MutateMode mutateMode) ||
+                    !mutateMode.propertyPath().fieldNames().getFirst().equals("hintMesh"))
+                    continue;
+                mutatingCombos.add(combo);
+                combo.precondition().variablePrecondition().conditions()
+                     .forEach(condition -> variableNames.add(condition.variableName()));
+                ComboPrecondition.ComboKeyPrecondition keyPrecondition =
+                        combo.precondition().keyPrecondition();
+                if (!keyPrecondition.isEmpty() && !keyPreconditions.contains(keyPrecondition))
+                    keyPreconditions.add(keyPrecondition);
+                break;
+            }
+        }
+        List<String> variables = new ArrayList<>(variableNames);
+        int branchCount = variables.size() + keyPreconditions.size();
+        if (branchCount == 0)
+            return List.of(mode.hintMesh());
+        if (branchCount > maxHintMeshVariantBranchCount) {
+            logger.info("Not pre-warming the mutated hint meshes of " + mode.name() + ": " +
+                        branchCount + " branches drive them");
+            return List.of(mode.hintMesh());
+        }
+        Set<HintMeshConfiguration> variants = new LinkedHashSet<>();
+        variants.add(mode.hintMesh());
+        for (int branchBits = 0; branchBits < (1 << branchCount); branchBits++) {
+            Set<String> activeVariables = new HashSet<>();
+            for (int i = 0; i < variables.size(); i++)
+                if ((branchBits & (1 << i)) != 0)
+                    activeVariables.add(variables.get(i));
+            Set<ComboPrecondition.ComboKeyPrecondition> satisfiedKeyPreconditions = new HashSet<>();
+            for (int i = 0; i < keyPreconditions.size(); i++)
+                if ((branchBits & (1 << (variables.size() + i))) != 0)
+                    satisfiedKeyPreconditions.add(keyPreconditions.get(i));
+            Mode mutatedMode = mode;
+            for (Combo combo : mutatingCombos) {
+                if (!combo.precondition().variablePrecondition().satisfiedBy(activeVariables))
+                    continue;
+                ComboPrecondition.ComboKeyPrecondition keyPrecondition =
+                        combo.precondition().keyPrecondition();
+                if (!keyPrecondition.isEmpty() &&
+                    !satisfiedKeyPreconditions.contains(keyPrecondition))
+                    continue;
+                for (Command command : mode.comboMap().commandsByCombo().get(combo))
+                    if (command instanceof Command.MutateMode mutateMode &&
+                        mutateMode.propertyPath().fieldNames().getFirst().equals("hintMesh"))
+                        mutatedMode = mutatedMode.mutate(mutateMode.propertyPath(),
+                                mutateMode.newPropertyValue());
+            }
+            variants.add(mutatedMode.hintMesh());
+        }
+        return List.copyOf(variants);
+    }
+
+    private static boolean isVisibleScreenHintMesh(HintMeshConfiguration configuration) {
+        if (!configuration.enabled() || !configuration.visible())
+            return false;
+        if (!(configuration.type() instanceof HintMeshType.HintGrid hintGrid))
+            return false;
+        HintGridAreaSizeSource source = hintGrid.area().size().source();
+        return (source == HintGridAreaSizeSource.ACTIVE_SCREEN ||
+                source == HintGridAreaSizeSource.ALL_SCREENS) &&
+               hintGrid.area().center() == HintGridAreaCenter.SCREEN_CENTER;
+    }
+
     public HintMesh hintMesh() {
         return hintMesh;
     }
@@ -98,6 +204,10 @@ public class HintManager implements ModeListener, MousePositionListener {
     public Point lastSelectedHintPoint() {
         logger.trace("Zoom " + lastSelectedHintPoint);
         return lastSelectedHintPoint;
+    }
+
+    public Rectangle lastSelectedHintCell() {
+        return lastSelectedHintCell;
     }
 
     public void moveToLastSelectedHint() {
@@ -170,31 +280,33 @@ public class HintManager implements ModeListener, MousePositionListener {
                             hintMeshState.previousModeSelectedHintPoint;
             }
         }
-        // Recursive grid levels: forward pushes the new level, backward pops (which
-        // restores the parent's frozen area), a same-mode mutation re-resolves the
-        // current level's position; any non-recursive mode clears the stack.
+        // Selecting drills one step deeper, going back drops the steps above, staying on a
+        // step recomputes its area, leaving the recursion clears the stack.
         if (hintMeshConfiguration.enabled() &&
             hintMeshConfiguration.type() instanceof HintMeshType.HintGrid cellAreaGrid &&
             cellAreaGrid.area().size().source() == HintGridAreaSizeSource.LAST_SELECTED_HINT_CELL) {
             HintGridAreaSize size = cellAreaGrid.area().size();
             HintGridAreaCenter center = cellAreaGrid.area().center();
-            if (sameMode) {
-                if (!cellGridLevelStack.isEmpty()) {
-                    Rectangle cell = cellGridLevelStack.pop().cell();
-                    cellGridLevelStack.push(
-                            new CellGridLevel(cell, cellGridArea(cell, size, center)));
-                }
-            }
-            else if (hintWasJustSelected) {
+            if (hintWasJustSelected) {
                 if (pendingSelectedCell != null)
-                    cellGridLevelStack.push(new CellGridLevel(pendingSelectedCell,
-                            cellGridArea(pendingSelectedCell, size, center)));
+                    cellGridLevelStack.push(
+                            new CellGridLevel(newMode.name(), pendingSelectedCell,
+                                    cellGridArea(pendingSelectedCell, size, center)));
             }
-            else if (!cellGridLevelStack.isEmpty())
-                cellGridLevelStack.pop();
+            else if (popLevelsAbove(newMode.name())) {
+                // The anchors still point at the level left behind, which is one deeper.
+                Rectangle cell = cellGridLevelStack.peek().cell();
+                lastSelectedHintCell = cell;
+                lastSelectedHintPoint = cell.center();
+            }
+            else
+                recomputeTopLevelArea(size, center);
         }
-        else
+        else if (!sameMode) {
             cellGridLevelStack.clear();
+            // No level left for a zoom anchored on the selection to take its depth from.
+            lastSelectedHintCell = null;
+        }
         if (!hintMeshConfiguration.enabled()) {
             currentMode = newMode;
             hintMeshStates.clear();
@@ -212,16 +324,21 @@ public class HintManager implements ModeListener, MousePositionListener {
         Point zoomCenterPoint = newMode.zoom().center().centerPoint(
                 screenManager.activeScreen().rectangle(), mouseX, mouseY,
                 lastSelectedHintPoint);
-        Zoom newZoom = new Zoom(newMode.zoom().percent(),
-                zoomCenterPoint, screenManager.screenContaining(zoomCenterPoint.x(),
-                zoomCenterPoint.y()).rectangle());
+        Rectangle zoomScreen = screenManager.screenContaining(zoomCenterPoint.x(),
+                zoomCenterPoint.y()).rectangle();
+        Zoom newZoom = new Zoom(newMode.zoom().percent(lastSelectedHintCell, zoomScreen),
+                zoomCenterPoint, zoomScreen);
         HintMesh newHintMesh;
-        if (hintMeshConfiguration.type() instanceof HintMeshType.UiHintMesh) {
-            // Do not recompute UI elements when switching between two UI hint modes.
+        if (hintMeshConfiguration.type() instanceof HintMeshType.UiHintMesh uiHintMesh) {
+            HintGridAreaSizeSource areaSource = uiHintMesh.area().size().source();
+            // Do not recompute UI elements when switching between two UI hint modes that
+            // look for them in the same area.
             if (currentMode == null ||
-                !(currentMode.hintMesh().type() instanceof HintMeshType.UiHintMesh)) {
+                !(currentMode.hintMesh().type() instanceof
+                          HintMeshType.UiHintMesh currentUiHintMesh) ||
+                currentUiHintMesh.area().size().source() != areaSource) {
                 pendingUiHintQuery = new PendingUiHintQuery(
-                        uiAutomation.startFindInteractiveUiElements(),
+                        startUiElementQuery(areaSource),
                         hintMeshConfiguration, newZoom, newScreenFilter);
                 currentMode = newMode;
                 currentZoom = newZoom;
@@ -240,12 +357,12 @@ public class HintManager implements ModeListener, MousePositionListener {
             }
             else {
                 newHintMesh = buildHintMesh(hintMeshConfiguration, newMode.zoom(), newZoom,
-                        newScreenFilter, lastUiElements);
+                        newScreenFilter, lastUiElements, screenManager.activeScreen());
             }
         }
         else {
             newHintMesh = buildHintMesh(hintMeshConfiguration, newMode.zoom(), newZoom,
-                    newScreenFilter, null);
+                    newScreenFilter, null, screenManager.activeScreen());
         }
         if (currentMode != null && newMode.hintMesh().equals(currentMode.hintMesh()) &&
             newHintMesh.equals(hintMesh))
@@ -346,41 +463,98 @@ public class HintManager implements ModeListener, MousePositionListener {
         ZoomConfiguration zoom = currentMode.zoom();
         HintMesh newHintMesh = buildHintMesh(hintMeshConfiguration,
                 zoom, pending.zoom(), screenFilter,
-                uiElements);
+                uiElements, screenManager.activeScreen());
         activateHintMesh(currentMode, newHintMesh, hintMeshConfiguration, screenFilter,
                 currentZoom);
     }
 
     private ViewportFilter screenFilter(HintMeshConfiguration hintMeshConfiguration) {
-        HintMeshType type = hintMeshConfiguration.type();
-        if (type instanceof HintMeshType.HintGrid hintGrid) {
-            return switch (hintGrid.area().size().source()) {
-                case ACTIVE_SCREEN, LAST_SELECTED_HINT_CELL ->
-                        ViewportFilter.of(screenManager.activeScreen());
-                case ALL_SCREENS ->
-                        ViewportFilter.of(sortedScreens().getFirst());
-                case ACTIVE_WINDOW -> {
-                    Rectangle activeWindowRectangle =
-                            overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0);
-                    Point gridCenter = activeWindowRectangle.center();
-                    yield ViewportFilter.of(screenManager.nearestScreenContaining(
-                            gridCenter.x(), gridCenter.y()));
-                }
-            };
+        return switch (hintMeshConfiguration.type()) {
+            case HintMeshType.HintGrid hintGrid -> screenFilter(hintGrid.area());
+            case HintMeshType.UiHintMesh uiHintMesh -> screenFilter(uiHintMesh.area());
+            case HintMeshType.HintPositionHistory hintPositionHistory ->
+                    ViewportFilter.of(
+                            screenManager.screenContaining(positionHistory.getFirst().x(),
+                                    positionHistory.getFirst().y()));
+        };
+    }
+
+    private ViewportFilter screenFilter(HintGridArea area) {
+        return switch (area.size().source()) {
+            case ACTIVE_SCREEN, LAST_SELECTED_HINT_CELL ->
+                    ViewportFilter.of(screenManager.activeScreen());
+            case ALL_SCREENS ->
+                    ViewportFilter.of(sortedScreens().getFirst());
+            case ACTIVE_WINDOW -> {
+                Rectangle activeWindowRectangle =
+                        overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0);
+                Point areaCenter = activeWindowRectangle.center();
+                yield ViewportFilter.of(screenManager.nearestScreenContaining(
+                        areaCenter.x(), areaCenter.y()));
+            }
+        };
+    }
+
+    private Future<List<UiElement>> startUiElementQuery(
+            HintGridAreaSizeSource areaSource) {
+        return areaSource == HintGridAreaSizeSource.ACTIVE_WINDOW ?
+                uiAutomation.startFindActiveWindowUiElements() :
+                uiAutomation.startFindUiElementsInArea(uiHintArea(areaSource));
+    }
+
+    /** The area the UI elements are looked for in, and the one the background covers. */
+    private Rectangle uiHintArea(HintGridAreaSizeSource areaSource) {
+        return switch (areaSource) {
+            case ACTIVE_WINDOW -> overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0);
+            case ACTIVE_SCREEN -> screenManager.activeScreen().rectangle();
+            case ALL_SCREENS -> Rectangle.union(screenRectangles(screenManager.screens()));
+            case LAST_SELECTED_HINT_CELL -> throw new IllegalStateException();
+        };
+    }
+
+    private static List<Rectangle> screenRectangles(Collection<Screen> screens) {
+        return screens.stream().map(Screen::rectangle).toList();
+    }
+
+    /**
+     * Drops the levels above the one modeName owns. Nothing is dropped when it owns the
+     * top level, or owns none at all (a mode that renders a level without being a step).
+     */
+    private boolean popLevelsAbove(String modeName) {
+        int popCount = 0;
+        for (CellGridLevel level : cellGridLevelStack) {
+            if (level.modeName().equals(modeName))
+                break;
+            popCount++;
         }
-        else if (type instanceof HintMeshType.UiHintMesh) {
-            Rectangle activeWindowRectangle =
-                    overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0);
-            Point center = activeWindowRectangle.center();
-            Screen screen = screenManager.nearestScreenContaining(center.x(), center.y());
-            return ViewportFilter.of(screen);
-        }
-        else {
-            Screen firstHintScreen =
-                    screenManager.screenContaining(positionHistory.getFirst().x(),
-                            positionHistory.getFirst().y());
-            return ViewportFilter.of(firstHintScreen);
-        }
+        if (popCount == cellGridLevelStack.size())
+            return false;
+        for (int levelIndex = 0; levelIndex < popCount; levelIndex++)
+            cellGridLevelStack.pop();
+        return popCount != 0;
+    }
+
+    /** Same cell, but size and center may have changed with the mode or a variable. */
+    private void recomputeTopLevelArea(HintGridAreaSize size, HintGridAreaCenter center) {
+        if (cellGridLevelStack.isEmpty())
+            return;
+        CellGridLevel level = cellGridLevelStack.pop();
+        cellGridLevelStack.push(new CellGridLevel(level.modeName(), level.cell(),
+                cellGridArea(level.cell(), size, center)));
+    }
+
+    /** A desktop region as it appears on screen. */
+    private static Rectangle zoomedRectangle(Rectangle rectangle, Zoom zoom) {
+        int left = (int) Math.round(zoom.zoomedX(rectangle.x()));
+        int top = (int) Math.round(zoom.zoomedY(rectangle.y()));
+        return new Rectangle(left, top,
+                (int) Math.round(zoom.zoomedX(rectangle.x() + rectangle.width())) - left,
+                (int) Math.round(zoom.zoomedY(rectangle.y() + rectangle.height())) - top);
+    }
+
+    private static Point zoomedPoint(Point point, Zoom zoom) {
+        return new Point((int) Math.round(zoom.zoomedX(point.x())),
+                (int) Math.round(zoom.zoomedY(point.y())));
     }
 
     /**
@@ -412,7 +586,7 @@ public class HintManager implements ModeListener, MousePositionListener {
             HintMeshConfiguration hintMeshConfiguration,
             ZoomConfiguration zoomConfiguration, Zoom zoom,
             ViewportFilter screenFilter,
-            List<UiElement> uiElements) {
+            List<UiElement> uiElements, Screen activeScreen) {
         HintMeshBuilder hintMesh = new HintMeshBuilder();
         hintMesh.visible(hintMeshConfiguration.visible())
                 .styleByFilter(hintMeshConfiguration.styleByFilter());
@@ -424,21 +598,16 @@ public class HintManager implements ModeListener, MousePositionListener {
                 // The one multi-grid source: a screen-centered grid per screen (scaled
                 // by the size percents). The center does not apply.
                 List<Screen> sortedScreens = sortedScreens();
-                int left = Integer.MAX_VALUE, top = Integer.MAX_VALUE;
-                int right = Integer.MIN_VALUE, bottom = Integer.MIN_VALUE;
                 for (Screen screen : sortedScreens) {
                     Rectangle areaRectangle = scaledArea(screen.rectangle(), area.size(),
                             screen.rectangle().center());
                     HintGridLayout gridLayout = hintGrid.layout(
-                            ViewportFilter.of(screenManager.activeScreen()));
+                            ViewportFilter.of(activeScreen));
                     fixedSizeHintGrids.add(hintGridForArea(areaRectangle,
                             areaRectangle.center(), gridLayout, screen.scale()));
-                    left = Math.min(left, screen.rectangle().x());
-                    top = Math.min(top, screen.rectangle().y());
-                    right = Math.max(right, screen.rectangle().x() + screen.rectangle().width());
-                    bottom = Math.max(bottom, screen.rectangle().y() + screen.rectangle().height());
                 }
-                hintMesh.backgroundArea(new Rectangle(left, top, right - left, bottom - top));
+                hintMesh.backgroundArea(
+                        Rectangle.union(screenRectangles(sortedScreens)));
             }
             else {
                 // Single grid: the source gives a rectangle, the size percents scale
@@ -446,27 +615,32 @@ public class HintManager implements ModeListener, MousePositionListener {
                 // instead, so back navigation reproduces the exact area it rendered.
                 Rectangle areaRectangle;
                 Point gridCenter;
+                // Areas resolve to screen space: a viewport source is already there, a
+                // desktop region is mapped through the zoom.
                 if (area.size().source() == HintGridAreaSizeSource.LAST_SELECTED_HINT_CELL) {
                     areaRectangle = cellGridLevelStack.isEmpty() ?
-                            screenManager.activeScreen().rectangle() :
-                            cellGridLevelStack.peek().area();
+                            activeScreen.rectangle() :
+                            zoomedRectangle(cellGridLevelStack.peek().area(), zoom);
                     gridCenter = areaRectangle.center();
                 }
                 else {
                     Rectangle sourceRectangle = switch (area.size().source()) {
-                        case ACTIVE_SCREEN -> screenManager.activeScreen().rectangle();
-                        case ACTIVE_WINDOW -> overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0);
+                        case ACTIVE_SCREEN -> activeScreen.rectangle();
+                        case ACTIVE_WINDOW -> zoomedRectangle(
+                                overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0), zoom);
                         default -> throw new IllegalStateException();
                     };
                     gridCenter = switch (area.center()) {
                         case SCREEN_CENTER ->
-                                screenManager.activeScreen().rectangle().center();
-                        case MOUSE -> new Point(mouseX, mouseY);
+                                activeScreen.rectangle().center();
+                        case MOUSE -> zoomedPoint(new Point(mouseX, mouseY), zoom);
                         case LAST_SELECTED_HINT ->
-                                lastSelectedHintPoint == null ?
-                                        new Point(mouseX, mouseY) : lastSelectedHintPoint;
-                        case ACTIVE_WINDOW_CENTER ->
-                                overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0).center();
+                                zoomedPoint(lastSelectedHintPoint == null ?
+                                        new Point(mouseX, mouseY) : lastSelectedHintPoint,
+                                        zoom);
+                        case ACTIVE_WINDOW_CENTER -> zoomedRectangle(
+                                overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0), zoom)
+                                .center();
                     };
                     areaRectangle = scaledArea(sourceRectangle, area.size(), gridCenter);
                 }
@@ -523,7 +697,7 @@ public class HintManager implements ModeListener, MousePositionListener {
                 HintMeshStyle style =
                         styleForFilter(hintMeshConfiguration, screenFilter);
                 List<Decoration> decorations = style.decorations();
-                double scale = screenManager.activeScreen().scale();
+                double scale = activeScreen.scale();
                 // Tiled: subdecoration (index 1) in each cell, subsubdecoration
                 // (index 2) inside each of those.
                 hintMesh.subDecoration(buildDecorationMesh(style,
@@ -535,7 +709,7 @@ public class HintManager implements ModeListener, MousePositionListener {
                         decorations.get(0), null));
             }
         }
-        else if (type instanceof HintMeshType.UiHintMesh) {
+        else if (type instanceof HintMeshType.UiHintMesh uiHintMesh) {
             int hintCount = uiElements.size();
             List<Hint> hints = new ArrayList<>(hintCount);
             Set<Integer> prefixLengths = new HashSet<>();
@@ -544,8 +718,7 @@ public class HintManager implements ModeListener, MousePositionListener {
             hintMesh.hints(hints)
                     .prefixLength(prefixLengths.size() == 1 ?
                             prefixLengths.iterator().next() : -1)
-                    .backgroundArea(
-                            overlay.activeWindowRectangle(1, 1, 0, 0, 0, 0));
+                    .backgroundArea(uiHintArea(uiHintMesh.area().size().source()));
         }
         else {
             int hintCount = positionHistory.size();
@@ -562,31 +735,22 @@ public class HintManager implements ModeListener, MousePositionListener {
                         -1, -1,
                         -1, -1,
                         -1, -1, false, prefixLengths);
-                Zoom zoom1 = new Zoom(1, zoom.center(), zoom.screenRectangle());
-                if (zoom1.screenRectangle().contains(point.x(), point.y()))
-                    hints.add(new Hint(zoom1.zoomedX(point.x()), zoom1.zoomedY(point.y()),
-                            -1, -1, keySequence));
-                else
-                    hints.add(new Hint(point.x(), point.y(), -1, -1, keySequence));
+                hints.add(new Hint(zoom.zoomedX(point.x()), zoom.zoomedY(point.y()),
+                        -1, -1, keySequence));
             }
             hintMesh.hints(hints)
                     .prefixLength(prefixLengths.size() == 1 ?
                             prefixLengths.iterator().next() : -1);
             // Background covers all screens that contain at least one hint.
-            int left = Integer.MAX_VALUE, top = Integer.MAX_VALUE;
-            int right = Integer.MIN_VALUE, bottom = Integer.MIN_VALUE;
-            for (Screen screen : screenManager.screens()) {
-                boolean screenHasHint = hints.stream().anyMatch(
-                        hint -> screen.rectangle().contains(hint.centerX(), hint.centerY()));
-                if (screenHasHint) {
-                    left = Math.min(left, screen.rectangle().x());
-                    top = Math.min(top, screen.rectangle().y());
-                    right = Math.max(right, screen.rectangle().x() + screen.rectangle().width());
-                    bottom = Math.max(bottom, screen.rectangle().y() + screen.rectangle().height());
-                }
-            }
-            if (left != Integer.MAX_VALUE)
-                hintMesh.backgroundArea(new Rectangle(left, top, right - left, bottom - top));
+            List<Rectangle> screensWithHint = screenManager.screens()
+                    .stream()
+                    .map(Screen::rectangle)
+                    .filter(screenRectangle -> hints.stream()
+                                                    .anyMatch(hint -> screenRectangle.contains(
+                                                            hint.centerX(), hint.centerY())))
+                    .toList();
+            if (!screensWithHint.isEmpty())
+                hintMesh.backgroundArea(Rectangle.union(screensWithHint));
         }
         // Prefer the live selection from the current mesh when the hint
         // area overlaps (e.g. zoom toggle). This is authoritative: do not
@@ -597,9 +761,15 @@ public class HintManager implements ModeListener, MousePositionListener {
             !(hintMeshConfiguration.type() instanceof HintMeshType.HintPositionHistory)) {
             Rectangle oldBounds = hintCenterBounds(this.hintMesh.hints(), currentZoom);
             Rectangle newBounds = hintCenterBounds(hintMesh.hints(), zoom);
-            if (oldBounds.overlapRatio(newBounds) >= 0.9) {
-                hintMesh.selectedKeySequence(
-                        this.hintMesh.selectedKeySequence());
+            List<Key> selectedKeySequence = this.hintMesh.selectedKeySequence();
+            // Only carry the selection over to hints it can still select: a mesh covering the same
+            // area can label it with fewer keys, and a selection longer than its labels then matches
+            // nothing and grows with every keypress.
+            if (oldBounds.overlapRatio(newBounds) >= 0.9 &&
+                hintMesh.hints()
+                        .stream()
+                        .anyMatch(hint -> hint.startsWith(selectedKeySequence))) {
+                hintMesh.selectedKeySequence(selectedKeySequence);
                 selectionResolved = true;
             }
         }
@@ -670,21 +840,11 @@ public class HintManager implements ModeListener, MousePositionListener {
                                          Zoom zoom, Set<Integer> prefixLengths) {
         int rowCount = fixedSizeHintGrid.rowCount();
         int columnCount = fixedSizeHintGrid.columnCount();
-        Zoom zoom1 = new Zoom(1, zoom.center(), zoom.screenRectangle());
-        double hintMeshX;
-        double hintMeshY;
-        if (zoom1.screenRectangle()
-                 .contains(fixedSizeHintGrid.hintMeshX() +
-                           fixedSizeHintGrid.hintMeshWidth / 2,
-                         fixedSizeHintGrid.hintMeshY() +
-                         fixedSizeHintGrid.hintMeshHeight / 2)) {
-            hintMeshX = zoom1.zoomedX(fixedSizeHintGrid.hintMeshX());
-            hintMeshY = zoom1.zoomedY(fixedSizeHintGrid.hintMeshY());
-        }
-        else {
-            hintMeshX = fixedSizeHintGrid.hintMeshX();
-            hintMeshY = fixedSizeHintGrid.hintMeshY();
-        }
+        // The area is already in screen coordinates, so configured cell and font sizes are
+        // screen pixels whatever the zoom. Only what a hint points at follows it, through
+        // the unzoomedX that resolves a selection.
+        double hintMeshX = fixedSizeHintGrid.hintMeshX();
+        double hintMeshY = fixedSizeHintGrid.hintMeshY();
         double cellWidth = fixedSizeHintGrid.cellWidth;
         double cellHeight = fixedSizeHintGrid.cellHeight;
         int gridHintCount = rowCount * columnCount;
@@ -897,12 +1057,26 @@ public class HintManager implements ModeListener, MousePositionListener {
                 cellWidth, cellHeight);
     }
 
+    /** The desktop region a hint's cell covers. */
+    private static Rectangle unzoomedHintCell(Hint hint, Zoom zoom) {
+        int left = (int) Math.round(zoom.unzoomedX(hint.centerX() - hint.cellWidth() / 2));
+        int top = (int) Math.round(zoom.unzoomedY(hint.centerY() - hint.cellHeight() / 2));
+        return new Rectangle(left, top,
+                (int) Math.round(zoom.unzoomedX(hint.centerX() + hint.cellWidth() / 2)) -
+                left,
+                (int) Math.round(zoom.unzoomedY(hint.centerY() + hint.cellHeight() / 2)) -
+                top);
+    }
+
     private static Rectangle hintCellRectangle(Hint hint) {
-        return new Rectangle(
-                (int) Math.round(hint.centerX() - hint.cellWidth() / 2),
-                (int) Math.round(hint.centerY() - hint.cellHeight() / 2),
-                (int) Math.round(hint.cellWidth()),
-                (int) Math.round(hint.cellHeight()));
+        // Round the cell's edges (not its center and width independently) so this matches the
+        // renderer's box geometry. Otherwise the drilled-into area can be a pixel narrower than the
+        // box the crop reveals, leaving a seam on the grid's right/bottom during the transition.
+        int left = (int) Math.round(hint.centerX() - hint.cellWidth() / 2);
+        int top = (int) Math.round(hint.centerY() - hint.cellHeight() / 2);
+        return new Rectangle(left, top,
+                (int) Math.round(hint.centerX() + hint.cellWidth() / 2) - left,
+                (int) Math.round(hint.centerY() + hint.cellHeight() / 2) - top);
     }
 
     private static HintMeshStyle styleForFilter(HintMeshConfiguration configuration,
@@ -955,7 +1129,8 @@ public class HintManager implements ModeListener, MousePositionListener {
             Set<Integer> prefixLengths = new HashSet<>();
             decorationHints = buildHints(grid, decoration.labelKeys(), 0,
                     grid.hintCount(), 0, subgridCount, 0, layoutRowCount,
-                    layoutColumnCount, decorationLayout.layoutRowOriented(), zoom, prefixLengths);
+                    layoutColumnCount, decorationLayout.layoutRowOriented(), zoom,
+                    prefixLengths);
             prefixLength = prefixLengths.size() == 1 ?
                     prefixLengths.iterator().next() : -1;
         }
@@ -1162,8 +1337,11 @@ public class HintManager implements ModeListener, MousePositionListener {
                                 Math.round(exactMatchHint.centerY()));
             }
             logger.trace("Saving lastSelectedHintPoint " + lastSelectedHintPoint);
+            // Unzoomed, like lastSelectedHintPoint: a cell in screen units could not
+            // compound, so zooming into it twice would magnify by the same factor.
             pendingSelectedCell = exactMatchHint.cellWidth() > 0 ?
-                    hintCellRectangle(exactMatchHint) : null;
+                    unzoomedHintCell(exactMatchHint, currentZoom) : null;
+            lastSelectedHintCell = pendingSelectedCell;
              if (hintMeshConfiguration.mouseMovement() != HintMouseMovement.NO_MOVEMENT) {
                  moveMouse(new Point(exactMatchHint.centerX(), exactMatchHint.centerY()));
              }
@@ -1213,7 +1391,7 @@ public class HintManager implements ModeListener, MousePositionListener {
             mouseX = (int) Math.round(point.x());
             mouseY = (int) Math.round(point.y());
         }
-        logger.info("Moving mouse to " + mouseX + ", " + mouseY);
+        logger.debug("Moving mouse to (" + mouseX + ", " + mouseY + ")");
         mouseManager.moveTo(mouseX, mouseY);
     }
 
@@ -1275,7 +1453,7 @@ public class HintManager implements ModeListener, MousePositionListener {
         positionHistory.add(point);
         positionCycleIndex = positionHistory.size() - 1;
         logger.debug(
-                "Saved position " + point.x() + "," + point.y() + " to history");
+                "Saved position (" + point.x() + ", " + point.y() + ") to history");
     }
 
     public void clearPositionHistory() {

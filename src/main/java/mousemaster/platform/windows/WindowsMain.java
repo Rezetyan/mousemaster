@@ -2,6 +2,7 @@ package mousemaster.platform.windows;
 
 import com.sun.jna.Native;
 import mousemaster.ApplicationOptions;
+import mousemaster.Licenses;
 import mousemaster.Mousemaster;
 import mousemaster.MousemasterApplication;
 import mousemaster.Platform;
@@ -13,6 +14,10 @@ import java.io.InputStream;
 import java.util.Properties;
 
 public class WindowsMain {
+
+    static {
+        System.setProperty("slf4j.internal.verbosity", "WARN");
+    }
 
     private static final Logger logger = LoggerFactory.getLogger(WindowsMain.class);
 
@@ -37,6 +42,10 @@ public class WindowsMain {
             System.out.println("mousemaster v" + version + " (" + commitId + ")");
             return;
         }
+        if (options.showLicenses()) {
+            Licenses.print();
+            return;
+        }
         if (options.graalvmAgentRun()) {
             logger.info("--graalvm-agent-run flag found, exiting in 20s");
             new Thread(() -> {
@@ -58,7 +67,8 @@ public class WindowsMain {
             Native.setCallbackExceptionHandler((c, e) ->
                     MousemasterApplication.shutdownAfterException(e, platform, true,
                             options.pauseOnError()));
-            new Mousemaster(options.configurationPath(), platform).run();
+            new Mousemaster(options.configurationPath(), platform,
+                    options.preWarmHints()).run();
         } catch (Throwable e) {
             MousemasterApplication.shutdownAfterException(e, platform, false,
                     options.pauseOnError());

@@ -19,10 +19,17 @@ public interface Platform extends ModeListener {
 
     void reset(MouseManager mouseManager, KeyboardManager keyboardManager,
                ModeMap modeMap,
+               ZoomManager zoomManager,
                List<MousePositionListener> mousePositionListeners,
                KeyboardLayout activeKeyboardLayout);
 
     void shutdown();
+
+    /**
+     * Shuts down, then kills the process instead of exiting it: Qt's and the CRT's teardown
+     * warns and can hang for seconds when it runs off the main thread.
+     */
+    void killProcess(int exitCode);
 
     KeyRegurgitator keyRegurgitator();
 
