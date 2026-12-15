@@ -7,6 +7,10 @@ $compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $manifest = Join-Path $configuratorRoot 'app.manifest'
 $defaultConfiguration = Join-Path $workspaceRoot 'configuration\neo-mousekeys-ijkl.properties'
 $output = Join-Path $workspaceRoot 'MouseMasterConfigurator.exe'
+$presets = @{
+    'ijkl' = Join-Path $workspaceRoot 'configuration\neo-mousekeys-ijkl.properties'
+    'wasd' = Join-Path $workspaceRoot 'configuration\neo-mousekeys-wasd.properties'
+}
 
 if (-not (Test-Path -LiteralPath $compiler)) {
     throw "C# compiler not found: $compiler"
@@ -16,6 +20,12 @@ if (-not (Test-Path -LiteralPath $defaultConfiguration)) {
     throw "Default configuration was not found: $defaultConfiguration"
 }
 
+foreach ($presetId in $presets.Keys) {
+    if (-not (Test-Path -LiteralPath $presets[$presetId])) {
+        throw "Preset configuration was not found: $($presets[$presetId])"
+    }
+}
+
 $sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.cs' -File |
     Sort-Object Name |
     Select-Object -ExpandProperty FullName)
@@ -23,6 +33,10 @@ $sources = @(Get-ChildItem -LiteralPath $sourceRoot -Filter '*.cs' -File |
 if ($sources.Count -eq 0) {
     throw "No C# sources found in $sourceRoot"
 }
+
+$presetResources = @($presets.Keys | ForEach-Object {
+    "/resource:$($presets[$_]),MouseMasterConfigurator.Preset.$_"
+})
 
 $arguments = @(
     '/nologo',
@@ -37,7 +51,7 @@ $arguments = @(
     '/r:System.Core.dll',
     '/r:System.Drawing.dll',
     '/r:System.Windows.Forms.dll'
-) + $sources
+) + $presetResources + $sources
 
 & $compiler $arguments
 if ($LASTEXITCODE -ne 0) {

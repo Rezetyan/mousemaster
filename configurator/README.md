@@ -1,8 +1,10 @@
 # MouseMaster Windows 个性化配置器
 
+[Tiếng Việt](README.vi.md)
+
 这是 `Rezetyan/mousemaster` fork 提供的社区 GUI，不是上游 MouseMaster 的官方组件。
 配置器面向 MouseMaster v91 properties，使用 .NET Framework WinForms 编写，不依赖
-第三方 NuGet 包。界面支持简体中文和 English，默认跟随系统语言，可在侧栏底部随时切换；
+第三方 NuGet 包。界面支持简体中文、English 和 Tiếng Việt，默认跟随系统语言，可在侧栏底部随时切换；
 选择结果保存在 `HKCU\Software\MouseMasterConfigurator`。
 
 本目录包含完整源码、构建脚本和回归测试。编译产生的 EXE、PDB、日志和测试运行时不会
@@ -20,6 +22,7 @@
 - 可以恢复构建时嵌入的默认配置。
 - 专注模式为八个键盘鼠标模式分别生成兜底吞键规则，同时保留该模式已有的非吞键组合。
 - Alt-Tab 自动居中可以独立开关并修改触发组合。
+- 底部“预设方案”按钮可一键切换到内置的 IJKL 或 WASD 方案（切换前自动备份为 `.gui-backup`）。warpd、mouseable、neru、author 的属性结构不同，不在此列。
 - v91 高级设置页可以按模式编辑递归 Hint 区域和网格尺寸、Decoration / subdecoration /
   subsubdecoration、UI Hint 扫描范围、选中单元格 Zoom、Indicator 作为系统光标、变量、
   虚拟键和复杂 `set-variable` / `unset-variable` / `reset-variables` 表达式。

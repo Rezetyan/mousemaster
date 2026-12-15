@@ -1,5 +1,7 @@
 # mousemaster
 
+**English** · [Tiếng Việt](README.vi.md)
+
 - Control your mouse from the keyboard and remap your keys
 - Heavily inspired by [warpd](https://github.com/rvaiya/warpd), [mouseable](https://github.com/wirekang/mouseable/), [neru](https://github.com/y3owk1n/neru) and [kanata](https://github.com/jtroo/kanata)
 
@@ -60,7 +62,7 @@ This fork includes a community-maintained WinForms configurator for MouseMaster 
 37 keyboard and mouse actions, mouse and wheel motion values, focus-mode input swallowing, and
 Alt-Tab centering while preserving properties and comments it does not manage.
 
-The UI is currently available in Simplified Chinese. Build and usage instructions are in
+The UI is available in Simplified Chinese, English and Vietnamese (follows the system language, switchable in the sidebar). Build and usage instructions are in
 [`configurator/README.md`](configurator/README.md). The configurator is an addition maintained by
 this fork and is not part of the upstream MouseMaster release.
 

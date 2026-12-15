@@ -36,6 +36,8 @@ namespace MouseMasterConfigurator
         private Label conflictLabel;
         private Label statusLabel;
         private RoundedButton restoreButton;
+        private RoundedButton presetButton;
+        private ContextMenuStrip presetMenu;
         private RoundedButton reloadButton;
         private RoundedButton saveButton;
         private ToggleSwitch focusToggle;
@@ -176,8 +178,9 @@ namespace MouseMasterConfigurator
             };
             languageCombo.Items.Add("简体中文");
             languageCombo.Items.Add("English");
+            languageCombo.Items.Add("Tiếng Việt");
             suppressLanguageEvents = true;
-            languageCombo.SelectedIndex = L10n.Language == UiLanguage.English ? 1 : 0;
+            languageCombo.SelectedIndex = LanguageToIndex(L10n.Language);
             suppressLanguageEvents = false;
             languageCombo.SelectedIndexChanged += OnLanguageChanged;
 
@@ -413,6 +416,18 @@ namespace MouseMasterConfigurator
                 Anchor = AnchorStyles.Top | AnchorStyles.Right
             };
             restoreButton.Click += delegate { RestoreDefault(); };
+            presetButton = new RoundedButton
+            {
+                Text = L10n.T("button.preset"),
+                Size = DpiHelper.Sz(104, 40),
+                FillColor = Color.White,
+                HoverColor = Color.FromArgb(245, 247, 249),
+                PressedColor = Color.FromArgb(237, 240, 244),
+                BorderColor = AppTheme.Border,
+                TextColor = AppTheme.Text,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            presetButton.Click += delegate { ShowPresetMenu(); };
             reloadButton = new RoundedButton
             {
                 Text = L10n.T("button.reload"),
@@ -440,6 +455,7 @@ namespace MouseMasterConfigurator
             saveButton.Click += delegate { SaveConfiguration(); };
 
             bottom.Controls.Add(statusLabel);
+            bottom.Controls.Add(presetButton);
             bottom.Controls.Add(restoreButton);
             bottom.Controls.Add(reloadButton);
             bottom.Controls.Add(saveButton);
@@ -450,6 +466,7 @@ namespace MouseMasterConfigurator
 
         private void FitBottomButtons()
         {
+            RoundedButton.FitWidthToText(presetButton, 104);
             RoundedButton.FitWidthToText(restoreButton, 104);
             RoundedButton.FitWidthToText(reloadButton, 104);
             RoundedButton.FitWidthToText(saveButton, 124);
@@ -466,16 +483,46 @@ namespace MouseMasterConfigurator
             reloadButton.Top = DpiHelper.S(16);
             restoreButton.Left = reloadButton.Left - DpiHelper.S(10) - restoreButton.Width;
             restoreButton.Top = DpiHelper.S(16);
-            statusLabel.Width = Math.Max(DpiHelper.S(200), restoreButton.Left - DpiHelper.S(48));
+            presetButton.Left = restoreButton.Left - DpiHelper.S(10) - presetButton.Width;
+            presetButton.Top = DpiHelper.S(16);
+            // The status text may shrink (it ellipsizes) but must never run under the buttons,
+            // which grow with longer translations at the minimum window width.
+            statusLabel.Width = Math.Max(
+                DpiHelper.S(40),
+                presetButton.Left - statusLabel.Left - DpiHelper.S(16));
+        }
+
+        private static int LanguageToIndex(UiLanguage language)
+        {
+            switch (language)
+            {
+                case UiLanguage.English:
+                    return 1;
+                case UiLanguage.Vietnamese:
+                    return 2;
+                default:
+                    return 0;
+            }
+        }
+
+        private static UiLanguage IndexToLanguage(int index)
+        {
+            switch (index)
+            {
+                case 1:
+                    return UiLanguage.English;
+                case 2:
+                    return UiLanguage.Vietnamese;
+                default:
+                    return UiLanguage.Chinese;
+            }
         }
 
         private void OnLanguageChanged(object sender, EventArgs e)
         {
             if (suppressLanguageEvents || languageCombo == null)
                 return;
-            UiLanguage selected = languageCombo.SelectedIndex == 1
-                ? UiLanguage.English
-                : UiLanguage.Chinese;
+            UiLanguage selected = IndexToLanguage(languageCombo.SelectedIndex);
             if (selected == L10n.Language)
                 return;
             L10n.Language = selected;
@@ -499,6 +546,7 @@ namespace MouseMasterConfigurator
                 focusTitle.Text = L10n.T("focus.title");
             UpdateFocusAppearance();
             restoreButton.Text = L10n.T("button.restore");
+            presetButton.Text = L10n.T("button.preset");
             reloadButton.Text = L10n.T("button.reload");
             saveButton.Text = L10n.T("button.save");
             FitBottomButtons();
@@ -1152,6 +1200,52 @@ namespace MouseMasterConfigurator
                     return;
             }
             LoadConfiguration(true);
+        }
+
+        private void ShowPresetMenu()
+        {
+            if (presetMenu != null)
+                presetMenu.Dispose();
+            presetMenu = new ContextMenuStrip();
+            foreach (string presetId in ConfigPresets.Ids)
+            {
+                string id = presetId;
+                presetMenu.Items.Add(
+                    L10n.T("preset." + id),
+                    null,
+                    delegate { ApplyPresetRequested(id); });
+            }
+            presetMenu.Show(presetButton, new Point(0, presetButton.Height));
+        }
+
+        private void ApplyPresetRequested(string presetId)
+        {
+            string presetName = L10n.T("preset." + presetId);
+            DialogResult result = MessageBox.Show(
+                this,
+                L10n.F("msg.preset.body", presetName),
+                L10n.T("msg.preset"),
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning);
+            if (result != DialogResult.Yes)
+                return;
+
+            try
+            {
+                engine.ApplyPreset(configurationPath, presetId);
+                LoadConfiguration(false);
+                ShowStatus(L10n.F("status.presetApplied", presetName), AppTheme.Success);
+            }
+            catch (Exception exception)
+            {
+                ShowStatus(L10n.F("status.presetFail", exception.Message), AppTheme.Danger);
+                MessageBox.Show(
+                    this,
+                    exception.Message,
+                    L10n.T("msg.presetFail"),
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
         }
 
         private void RestoreDefault()

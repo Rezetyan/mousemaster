@@ -151,6 +151,11 @@ namespace MouseMasterConfigurator
             AtomicFile.WriteAllText(configurationPath, EmbeddedDefault.ReadText(), true);
         }
 
+        public void ApplyPreset(string configurationPath, string presetId)
+        {
+            AtomicFile.WriteAllText(configurationPath, EmbeddedDefault.ReadPreset(presetId), true);
+        }
+
         private static bool ParseBoolean(string value)
         {
             bool result;

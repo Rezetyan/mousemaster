@@ -8,11 +8,12 @@ namespace MouseMasterConfigurator
     internal enum UiLanguage
     {
         Chinese,
-        English
+        English,
+        Vietnamese
     }
 
     /// <summary>
-    /// Provides every user-visible string in Chinese and English. The active
+    /// Provides every user-visible string in Chinese, English and Vietnamese. The active
     /// language defaults to the OS UI culture and can be overridden by the user;
     /// the override is persisted under HKCU\Software\MouseMasterConfigurator.
     /// Catalog definitions (categories, actions, numeric settings) resolve their
@@ -46,13 +47,27 @@ namespace MouseMasterConfigurator
         public static string T(string key)
         {
             string value;
-            Dictionary<string, string> primary = language == UiLanguage.English ? English : Chinese;
-            Dictionary<string, string> fallback = language == UiLanguage.English ? Chinese : English;
-            if (primary.TryGetValue(key, out value))
+            if (CatalogFor(language).TryGetValue(key, out value))
                 return value;
-            if (fallback.TryGetValue(key, out value))
+            // English is the complete reference catalog; every other language falls back to it.
+            if (English.TryGetValue(key, out value))
+                return value;
+            if (Chinese.TryGetValue(key, out value))
                 return value;
             return key;
+        }
+
+        /// <summary>Keys present in the English reference catalog but absent from the given one.</summary>
+        public static List<string> MissingKeys(UiLanguage target)
+        {
+            var missing = new List<string>();
+            Dictionary<string, string> catalog = CatalogFor(target);
+            foreach (string key in English.Keys)
+            {
+                if (!catalog.ContainsKey(key))
+                    missing.Add(key);
+            }
+            return missing;
         }
 
         public static string F(string key, object arg0)
@@ -84,6 +99,8 @@ namespace MouseMasterConfigurator
                             return UiLanguage.English;
                         if (string.Equals(value, "zh-CN", StringComparison.OrdinalIgnoreCase))
                             return UiLanguage.Chinese;
+                        if (string.Equals(value, "vi-VN", StringComparison.OrdinalIgnoreCase))
+                            return UiLanguage.Vietnamese;
                     }
                 }
             }
@@ -103,9 +120,7 @@ namespace MouseMasterConfigurator
                 {
                     if (key != null)
                     {
-                        key.SetValue(
-                            RegistryValueName,
-                            language == UiLanguage.English ? "en-US" : "zh-CN");
+                        key.SetValue(RegistryValueName, CultureName(language));
                     }
                 }
             }
@@ -114,12 +129,42 @@ namespace MouseMasterConfigurator
             }
         }
 
+        private static string CultureName(UiLanguage value)
+        {
+            switch (value)
+            {
+                case UiLanguage.Chinese:
+                    return "zh-CN";
+                case UiLanguage.Vietnamese:
+                    return "vi-VN";
+                default:
+                    return "en-US";
+            }
+        }
+
         private static UiLanguage DetectDefaultLanguage()
         {
             string name = CultureInfo.CurrentUICulture.Name;
-            return name.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-                ? UiLanguage.Chinese
-                : UiLanguage.English;
+            if (name.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+                return UiLanguage.Chinese;
+            if (name.StartsWith("vi", StringComparison.OrdinalIgnoreCase))
+                return UiLanguage.Vietnamese;
+            return UiLanguage.English;
+        }
+
+        // A method rather than a static field: static initializers run in textual
+        // order and the catalogs below are declared after this point.
+        private static Dictionary<string, string> CatalogFor(UiLanguage value)
+        {
+            switch (value)
+            {
+                case UiLanguage.Chinese:
+                    return Chinese;
+                case UiLanguage.Vietnamese:
+                    return Vietnamese;
+                default:
+                    return English;
+            }
         }
 
         private static readonly Dictionary<string, string> Chinese =
@@ -295,6 +340,14 @@ namespace MouseMasterConfigurator
                 { "button.restore", "恢复默认" },
                 { "button.reload", "重新读取" },
                 { "button.save", "保存并应用" },
+                { "button.preset", "预设方案" },
+                { "preset.ijkl", "IJKL 方案（推荐）" },
+                { "preset.wasd", "WASD 方案" },
+                { "msg.preset", "切换预设方案" },
+                { "msg.preset.body", "mousemaster.properties 将立即替换为预设“{0}”，未保存的 GUI 修改会丢失。\n\n当前文件会先保存为 mousemaster.properties.gui-backup。" },
+                { "msg.presetFail", "切换预设方案失败" },
+                { "status.presetApplied", "已切换到预设“{0}”；之前的配置在 .gui-backup 文件中。" },
+                { "status.presetFail", "切换预设方案失败：{0}" },
 
                 { "status.loading", "正在读取配置…" },
                 { "status.ready", "已连接配置文件，所有修改会在保存后热加载。" },
@@ -541,6 +594,14 @@ namespace MouseMasterConfigurator
                 { "button.restore", "Restore Defaults" },
                 { "button.reload", "Reload" },
                 { "button.save", "Save & Apply" },
+                { "button.preset", "Presets" },
+                { "preset.ijkl", "IJKL layout (recommended)" },
+                { "preset.wasd", "WASD layout" },
+                { "msg.preset", "Switch Preset" },
+                { "msg.preset.body", "mousemaster.properties will immediately be replaced by the preset \"{0}\"; unsaved GUI changes are lost.\n\nThe current file is first saved as mousemaster.properties.gui-backup." },
+                { "msg.presetFail", "Failed to Switch Preset" },
+                { "status.presetApplied", "Switched to preset \"{0}\"; the previous configuration is in the .gui-backup file." },
+                { "status.presetFail", "Failed to switch preset: {0}" },
 
                 { "status.loading", "Reading configuration…" },
                 { "status.ready", "Connected to the configuration file; changes hot-reload after saving." },
@@ -612,6 +673,260 @@ namespace MouseMasterConfigurator
                 { "engine.advancedKey", "Only v91 hint, zoom, indicator, decoration, variable or virtual-key properties can be added." },
                 { "engine.advancedDuplicate", "That advanced property already exists; edit its existing row." },
                 { "msg.advanced", "Advanced Property Edit Failed" }
+            };
+
+        private static readonly Dictionary<string, string> Vietnamese =
+            new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                { "app.title", "Trình cấu hình MouseMaster" },
+                { "sidebar.subtitle", "Trình cấu hình" },
+                { "sidebar.file", "Tệp cấu hình hiện tại" },
+                { "search.cue", "Tìm thao tác hoặc mô tả" },
+
+                { "focus.title", "Chế độ tập trung" },
+                { "focus.on", "Đã bật: chế độ thường và các chế độ con nuốt toàn bộ sự kiện bàn phím" },
+                { "focus.off", "Khi kích hoạt, nuốt toàn bộ sự kiện bàn phím và tắt các macro gửi ra ngoài" },
+
+                { "category.general.title", "Chung" },
+                { "category.general.description", "Kích hoạt, thoát và hành vi toàn cục" },
+                { "category.movement.title", "Di chuyển" },
+                { "category.movement.description", "Hướng, tốc độ và định vị theo mép" },
+                { "category.mouse.title", "Chuột và con lăn" },
+                { "category.mouse.description", "Nhấp, kéo thả và cuộn bốn hướng" },
+                { "category.modes.title", "Chế độ định vị" },
+                { "category.modes.description", "Lưới, cửa sổ, hint và nhiều màn hình" },
+                { "category.hints.title", "Phím Hint" },
+                { "category.hints.description", "Phím chọn nhãn và phím hoàn tác" },
+                { "category.automation.title", "Ánh xạ phím" },
+                { "category.automation.description", "Lùi/tiến, phím mũi tên và Alt-Tab" },
+                { "category.advanced.title", "Nâng cao v91" },
+                { "category.advanced.description", "Hint đệ quy, trang trí, phạm vi UI hint, zoom và biến" },
+
+                { "num.mouse-max-velocity.title", "Tốc độ chuột tối đa" },
+                { "num.mouse-max-velocity.description", "Giới hạn tốc độ di chuyển liên tục ở mức thường; các nhánh chậm, nhanh và siêu chậm giữ nguyên." },
+                { "num.mouse-acceleration.title", "Gia tốc chuột" },
+                { "num.mouse-acceleration.description", "Tốc độ đạt mức tối đa ở mức thường nhanh hay chậm; đặt 0 để tắt gia tốc." },
+                { "num.wheel-max-velocity.title", "Tốc độ con lăn tối đa" },
+                { "num.wheel-max-velocity.description", "Giới hạn tốc độ cuộn liên tục ở mức thường; các nhánh phím điều chỉnh tốc độ giữ nguyên." },
+                { "num.wheel-acceleration.title", "Gia tốc con lăn" },
+                { "num.wheel-acceleration.description", "Tốc độ con lăn đạt mức tối đa nhanh hay chậm; đặt 0 để tắt gia tốc." },
+
+                { "action.activate.title", "Kích hoạt / bật tắt chế độ thường" },
+                { "action.activate.description", "Vào chế độ chuột bằng bàn phím từ trạng thái nghỉ; nhấn lại trong chế độ thường để thoát." },
+                { "action.exit.title", "Thoát về chế độ nghỉ" },
+                { "action.exit.description", "Thoát ngay từ chế độ thường, lưới, hint cấp 2 và chọn màn hình." },
+                { "action.clickdisable.title", "Thoát sau khi nhấp trái" },
+                { "action.clickdisable.description", "Giữ nút trái khi đang nhấn; thả ra thì nhấp và quay về chế độ nghỉ." },
+                { "action.passthroughexit.title", "Thoát và giữ phím tắt gốc" },
+                { "action.passthroughexit.description", "Thoát chế độ thường nhưng vẫn để ứng dụng hiện tại nhận các phím tắt này." },
+                { "action.moveup.title", "Di chuyển lên" },
+                { "action.moveup.description", "Di chuyển liên tục ở chế độ thường; cũng dùng để định vị theo mép, lưới và cửa sổ." },
+                { "action.movedown.title", "Di chuyển xuống" },
+                { "action.movedown.description", "Di chuyển liên tục ở chế độ thường; cũng dùng để định vị theo mép, lưới và cửa sổ." },
+                { "action.moveleft.title", "Di chuyển sang trái" },
+                { "action.moveleft.description", "Di chuyển liên tục ở chế độ thường; cũng dùng để định vị theo mép, lưới và cửa sổ." },
+                { "action.moveright.title", "Di chuyển sang phải" },
+                { "action.moveright.description", "Di chuyển liên tục ở chế độ thường; cũng dùng để định vị theo mép, lưới và cửa sổ." },
+                { "action.fast.title", "Di chuyển nhanh" },
+                { "action.fast.description", "Giữ để tăng tốc độ tối đa và gia tốc của chuột và con lăn." },
+                { "action.slow.title", "Di chuyển chậm" },
+                { "action.slow.description", "Giữ để giảm tốc độ tối đa của chuột và con lăn." },
+                { "action.superslow.title", "Di chuyển siêu chậm" },
+                { "action.superslow.description", "Giữ để định vị chính xác ở tốc độ rất thấp." },
+                { "action.edge.title", "Chế độ mép màn hình" },
+                { "action.edge.description", "Giữ cùng phím mũi tên để nhảy tới mép vùng khả dụng của màn hình hiện tại." },
+                { "action.leftbutton.title", "Nút chuột trái" },
+                { "action.leftbutton.description", "Hỗ trợ giữ và kéo; Ctrl+nhấp vẫn tương thích khi không có phím bổ trợ." },
+                { "action.middlebutton.title", "Nút chuột giữa" },
+                { "action.middlebutton.description", "Nhấn và thả tương ứng với nút chuột giữa." },
+                { "action.rightbutton.title", "Nút chuột phải" },
+                { "action.rightbutton.description", "Hỗ trợ giữ và kéo; Ctrl+nhấp vẫn tương thích khi không có phím bổ trợ." },
+                { "action.toggleleft.title", "Khóa / thả nút trái" },
+                { "action.toggleleft.description", "Dùng khi kéo dài mà không cần giữ phím." },
+                { "action.wheelup.title", "Cuộn lên" },
+                { "action.wheelup.description", "Giữ để cuộn, thả để dừng; hỗ trợ tổ hợp phím và phím thay thế." },
+                { "action.wheeldown.title", "Cuộn xuống" },
+                { "action.wheeldown.description", "Giữ để cuộn, thả để dừng; hỗ trợ tổ hợp phím và phím thay thế." },
+                { "action.wheelleft.title", "Cuộn sang trái" },
+                { "action.wheelleft.description", "Có thể đặt thành tổ hợp như Shift + U." },
+                { "action.wheelright.title", "Cuộn sang phải" },
+                { "action.wheelright.description", "Có thể đặt thành tổ hợp như Shift + O." },
+                { "action.gridmode.title", "Chế độ lưới màn hình" },
+                { "action.gridmode.description", "Vào lưới; dùng lại phím này trong lưới sẽ về chế độ thường." },
+                { "action.windowmode.title", "Chế độ vị trí cửa sổ" },
+                { "action.windowmode.description", "Giữ phím bổ trợ của tổ hợp để vào; phím chính nhảy tới tâm cửa sổ." },
+                { "action.hintmode.title", "Hint màn hình" },
+                { "action.hintmode.description", "Hiện nhãn vị trí trên màn hình đang dùng." },
+                { "action.uihintmode.title", "UI Hint" },
+                { "action.uihintmode.description", "Gắn nhãn các điều khiển mà Windows UI Automation cung cấp trong cửa sổ đang dùng." },
+                { "action.hint2modifier.title", "Phím bổ trợ hint cấp 2" },
+                { "action.hint2modifier.description", "Giữ khi hoàn tất hint cấp 1 để vào hint cấp 2 có phóng to." },
+                { "action.screenselection.title", "Chọn màn hình" },
+                { "action.screenselection.description", "Hiện một nhãn cho mỗi màn hình và đưa chuột tới đó." },
+                { "action.cancel.title", "Hủy / quay lại" },
+                { "action.cancel.description", "Thoát lưới, hint, chọn màn hình và UI hint." },
+                { "action.hintback.title", "Hoàn tác / lùi hint" },
+                { "action.hintback.description", "Hoàn tác nhãn đã nhập, lùi một cấp hint hoặc thoát chọn màn hình." },
+                { "action.hint1keys.title", "Phím hint cấp 1 / UI hint" },
+                { "action.hint1keys.description", "Tạo hint màn hình cấp 1 ở độ phân giải thông thường; cũng dùng cho UI hint." },
+                { "action.hint2keys.title", "Phím hint cấp 2" },
+                { "action.hint2keys.description", "Tạo nhãn chính xác cấp 2 ở độ phân giải thông thường." },
+                { "action.extendedhint1keys.title", "Phím hint cấp 1 mở rộng" },
+                { "action.extendedhint1keys.description", "Bộ 40 phím dùng cho cấu hình overlay 4K, QHD và màn hình siêu rộng." },
+                { "action.extendedhint2keys.title", "Phím hint cấp 2 mở rộng" },
+                { "action.extendedhint2keys.description", "Bộ 40 phím dùng cho hint cấp 2 ở độ phân giải cao." },
+                { "action.screenhintkeys.title", "Phím nhãn màn hình" },
+                { "action.screenhintkeys.description", "Gán nhãn theo thứ tự màn hình; tối đa chín phím tắt." },
+                { "action.navigateback.title", "Lùi trong ứng dụng" },
+                { "action.navigateback.description", "Gửi Alt + Mũi tên trái tới ứng dụng hiện tại; chế độ tập trung tắt việc gửi." },
+                { "action.navigateforward.title", "Tiến trong ứng dụng" },
+                { "action.navigateforward.description", "Gửi Alt + Mũi tên phải tới ứng dụng hiện tại; chế độ tập trung tắt việc gửi." },
+                { "action.arrowmodifier.title", "Phím bổ trợ ánh xạ mũi tên" },
+                { "action.arrowmodifier.description", "Giữ để các phím di chuyển phát ra phím mũi tên hệ thống; tắt trong chế độ tập trung." },
+                { "action.alttab.title", "Căn giữa sau Alt-Tab" },
+                { "action.alttab.description", "Đưa chuột tới tâm cửa sổ vừa được kích hoạt sau khi chuyển cửa sổ." },
+
+                { "advanced.mode", "Chế độ / phạm vi thuộc tính" },
+                { "advanced.section", "Thuộc tính MouseMaster v91" },
+                { "advanced.search", "Kết quả tìm thuộc tính nâng cao" },
+                { "advanced.unset", "Chưa đặt (kế thừa hoặc dùng mặc định)" },
+                { "advanced.raw.description", "Thuộc tính v91 thô; giá trị chưa chỉnh sẽ giữ nguyên chú thích và phần nối dòng gốc." },
+                { "advanced.add.key", "Khóa thuộc tính đầy đủ, ví dụ hint1-mode.hint.grid-area" },
+                { "advanced.add.value", "Giá trị thuộc tính hoặc biểu thức nhiều dòng" },
+                { "advanced.add.button", "Thêm thuộc tính" },
+                { "advanced.property.hint-grid-area.title", "Nguồn vùng hint" },
+                { "advanced.property.hint-grid-area.description", "Chọn vùng dùng cho bố cục hint đệ quy và hint thường." },
+                { "advanced.property.hint-grid-area-center.title", "Tâm vùng hint" },
+                { "advanced.property.hint-grid-area-center.description", "Đặt tâm vùng hint; điều kiện phức tạp để trong trình sửa thô." },
+                { "advanced.property.hint-grid-area-width.title", "Tỷ lệ chiều rộng vùng hint" },
+                { "advanced.property.hint-grid-area-width.description", "Co giãn chiều rộng vùng hint theo vùng nguồn." },
+                { "advanced.property.hint-grid-area-height.title", "Tỷ lệ chiều cao vùng hint" },
+                { "advanced.property.hint-grid-area-height.description", "Co giãn chiều cao vùng hint theo vùng nguồn." },
+                { "advanced.property.hint-grid-cell-sizing.title", "Kích thước ô hint" },
+                { "advanced.property.hint-grid-cell-sizing.description", "Dùng ô cố định theo pixel hoặc ô đệ quy vừa khít lưới." },
+                { "advanced.property.hint-grid-max-rows.title", "Số hàng hint tối đa" },
+                { "advanced.property.hint-grid-max-rows.description", "Số hàng tối đa của lưới hint đệ quy." },
+                { "advanced.property.hint-grid-max-columns.title", "Số cột hint tối đa" },
+                { "advanced.property.hint-grid-max-columns.description", "Số cột tối đa của lưới hint đệ quy." },
+                { "advanced.property.hint-label-override.title", "Ghi đè nhãn hint" },
+                { "advanced.property.hint-label-override.description", "Dùng danh sách phím tùy chỉnh cho nhãn mà không đổi phím chọn." },
+                { "advanced.property.hint-vertical-alignment.title", "Căn dọc phông chữ hint" },
+                { "advanced.property.hint-vertical-alignment.description", "Căn nhãn hint theo chiều dọc trong ô." },
+                { "advanced.property.zoom-area-source.title", "Nguồn vùng zoom" },
+                { "advanced.property.zoom-area-source.description", "Chọn kích thước theo tỷ lệ hoặc ô hint được chọn gần nhất." },
+                { "advanced.property.zoom-area-width.title", "Tỷ lệ chiều rộng vùng zoom" },
+                { "advanced.property.zoom-area-width.description", "Co giãn chiều rộng vùng zoom theo vùng nguồn." },
+                { "advanced.property.zoom-area-height.title", "Tỷ lệ chiều cao vùng zoom" },
+                { "advanced.property.zoom-area-height.description", "Co giãn chiều cao vùng zoom theo vùng nguồn." },
+                { "advanced.property.zoom-center.title", "Tâm zoom" },
+                { "advanced.property.zoom-center.description", "Đặt tâm dùng cho zoom." },
+                { "advanced.property.zoom-percent.title", "Độ phóng đại zoom" },
+                { "advanced.property.zoom-percent.description", "Đặt độ phóng đại; biểu thức điều kiện dùng trình sửa thô." },
+                { "advanced.property.zoom-animation-enabled.title", "Bật hiệu ứng zoom" },
+                { "advanced.property.zoom-animation-enabled.description", "Bật hoặc tắt chuyển động khi zoom." },
+                { "advanced.property.zoom-animation-easing.title", "Đường cong hiệu ứng zoom" },
+                { "advanced.property.zoom-animation-easing.description", "Đặt đường cong có tên hoặc số mũ cho hiệu ứng zoom." },
+                { "advanced.property.zoom-animation-duration.title", "Thời lượng hiệu ứng zoom" },
+                { "advanced.property.zoom-animation-duration.description", "Đặt thời lượng chuyển zoom theo mili giây." },
+                { "advanced.property.indicator-render-as-cursor.title", "Vẽ indicator như con trỏ" },
+                { "advanced.property.indicator-render-as-cursor.description", "Vẽ indicator thông qua con trỏ hệ thống." },
+                { "advanced.property.indicator-enabled.title", "Bật indicator" },
+                { "advanced.property.indicator-enabled.description", "Bật hoặc tắt indicator cho chế độ đang chọn." },
+
+                { "search.title", "Kết quả tìm kiếm" },
+                { "search.description", "Các thao tác khớp \"{0}\"" },
+                { "section.count.one", "{0} thiết lập" },
+                { "section.count.many", "{0} thiết lập" },
+                { "alttab.title", "Bật tự căn giữa sau Alt-Tab" },
+                { "alttab.description", "Giữ các ánh xạ khác nhưng ngừng theo dõi việc chuyển cửa sổ." },
+                { "row.empty", "Không tìm thấy thao tác phù hợp." },
+
+                { "binding.none", "Nhấp để đặt phím tắt" },
+                { "binding.more", "  ·  tổng {0}" },
+                { "binding.clearTip", "Xóa mọi phím tắt của thao tác này" },
+
+                { "button.restore", "Khôi phục mặc định" },
+                { "button.reload", "Tải lại" },
+                { "button.save", "Lưu và áp dụng" },
+                { "button.preset", "Cấu hình mẫu" },
+                { "preset.ijkl", "Bố cục IJKL (khuyến nghị)" },
+                { "preset.wasd", "Bố cục WASD" },
+                { "msg.preset", "Chuyển cấu hình mẫu" },
+                { "msg.preset.body", "mousemaster.properties sẽ được thay ngay bằng cấu hình mẫu \"{0}\"; các thay đổi GUI chưa lưu sẽ mất.\n\nTệp hiện tại được lưu trước thành mousemaster.properties.gui-backup." },
+                { "msg.presetFail", "Không chuyển được cấu hình mẫu" },
+                { "status.presetApplied", "Đã chuyển sang cấu hình mẫu \"{0}\"; cấu hình trước đó nằm trong tệp .gui-backup." },
+                { "status.presetFail", "Chuyển cấu hình mẫu thất bại: {0}" },
+
+                { "status.loading", "Đang đọc cấu hình…" },
+                { "status.ready", "Đã kết nối tệp cấu hình; thay đổi sẽ tự nạp lại sau khi lưu." },
+                { "status.reloaded", "Đã tải lại cấu hình." },
+                { "status.loadFail", "Không đọc được tệp cấu hình: {0}" },
+                { "status.dirty", "Có thay đổi chưa lưu." },
+                { "status.updated", "Đã cập nhật \"{0}\" (chưa lưu)." },
+                { "status.saved", "Đã lưu và áp dụng; MouseMaster sẽ tự nạp lại cấu hình." },
+                { "status.saveFail", "Lưu thất bại: {0}" },
+                { "status.restored", "Đã khôi phục mặc định; cấu hình trước đó nằm trong tệp .gui-backup." },
+                { "status.restoreFail", "Khôi phục thất bại: {0}" },
+                { "status.conflict", "Phát hiện xung đột; các phím xung đột ở thao tác cũ đã bị xóa." },
+
+                { "conflict.message", "Giữ thiết lập mới cho \"{0}\" và xóa các xung đột: {1}" },
+                { "conflict.detail", "{1} từ \"{0}\"" },
+                { "conflict.joinChords", ", " },
+                { "conflict.joinDetails", "; " },
+
+                { "msg.noSet", "Không thể đặt phím tắt" },
+                { "msg.conflict", "Đã tự động xử lý xung đột phím" },
+                { "msg.readFail", "Không đọc được cấu hình" },
+                { "msg.external", "Phát hiện thay đổi từ bên ngoài" },
+                { "msg.external.body", "Tệp cấu hình đã bị thay đổi bên ngoài chương trình này. Gộp các thiết lập GUI hiện tại vào tệp mới nhất?" },
+                { "msg.saveFail", "Không lưu được cấu hình" },
+                { "msg.discard", "Bỏ thay đổi chưa lưu" },
+                { "msg.discard.body", "Tải lại sẽ bỏ các thay đổi GUI chưa lưu. Tiếp tục?" },
+                { "msg.restore", "Khôi phục thiết lập mặc định" },
+                { "msg.restore.body", "mousemaster.properties sẽ được khôi phục ngay về mặc định tích hợp của trình cấu hình.\n\nTệp hiện tại được lưu trước thành mousemaster.properties.gui-backup." },
+                { "msg.restoreFail", "Không khôi phục được mặc định" },
+                { "msg.unsaved", "Thay đổi chưa lưu" },
+                { "msg.unsaved.body", "Có thay đổi chưa lưu. Vẫn đóng?" },
+
+                { "error.fatal", "Lỗi trình cấu hình MouseMaster" },
+                { "error.unknown", "Đã xảy ra lỗi không xác định." },
+                { "error.noConfig", "Không tìm thấy mousemaster.properties." },
+
+                { "dialog.title", "Đặt phím tắt" },
+                { "dialog.capture", "Nhấp rồi nhấn phím tắt" },
+                { "dialog.capturing", "Hãy nhấn phím tắt…" },
+                { "dialog.hintModifiers", "Hỗ trợ tổ hợp Ctrl, Shift, Alt và Win; thả riêng một phím bổ trợ để gán chính phím đó." },
+                { "dialog.hintSingle", "Thao tác này chỉ hỗ trợ một phím đơn." },
+                { "dialog.hintListening", "Đang lắng nghe… Esc, Tab và Enter cũng có thể dùng trực tiếp làm phím tắt." },
+                { "dialog.hintReserved", "F24 được trình cấu hình dành riêng để đánh dấu phím đã xóa; hãy chọn phím khác." },
+                { "dialog.hintRejectCombo", "Chỉ nhận phím đơn; hãy thả các phím bổ trợ rồi thử lại." },
+                { "dialog.captureMore", "Thêm phím tắt khác" },
+                { "dialog.captureRedo", "Đặt lại phím tắt" },
+                { "dialog.hintMore", "Bạn có thể thêm các phím thay thế; xung đột sẽ được xử lý khi lưu." },
+                { "dialog.hintDone", "Xung đột sẽ được kiểm tra và xử lý khi lưu." },
+                { "dialog.remove", "Xóa mục đã chọn" },
+                { "dialog.clear", "Xóa tất cả" },
+                { "dialog.cancel", "Hủy" },
+                { "dialog.save", "Dùng các phím tắt này" },
+                { "dialog.modifierPending", "{0} (thả để dùng)" },
+
+                { "engine.activateRequired", "Cần ít nhất một phím tắt kích hoạt." },
+                { "engine.windowModifier", "Chế độ vị trí cửa sổ cần ít nhất một phím bổ trợ." },
+                { "engine.altTabModifier", "Tự căn giữa sau Alt-Tab cần phím tắt có phím bổ trợ." },
+                { "engine.range", "{0} phải nằm trong khoảng {1} đến {2}." },
+                { "engine.singleOnly", "{0} chỉ hỗ trợ phím đơn, không dùng tổ hợp có phím bổ trợ." },
+                { "engine.required", "{0} là bắt buộc và không thể xóa trống." },
+                { "engine.choice", "{0} phải là một trong: {1}." },
+                { "engine.boolean", "{0} phải là true hoặc false." },
+                { "engine.color", "{0} phải là màu dạng #RRGGBB hoặc #RRGGBBAA." },
+                { "engine.variableName", "Tên biến \"{0}\" không hợp lệ, bị dành riêng hoặc trùng với một khóa." },
+                { "engine.virtualKey", "Tên phím ảo \"{0}\" không hợp lệ." },
+                { "engine.uiHintArea", "UI hint không thể đặt thuộc tính chiều rộng, chiều cao hoặc tâm của vùng." },
+                { "engine.uiHintSource", "Nguồn vùng của UI hint không thể là ô hint được chọn gần nhất." },
+                { "engine.advancedRequired", "Cần nhập cả khóa và giá trị của thuộc tính nâng cao." },
+                { "engine.advancedKey", "Chỉ có thể thêm thuộc tính v91 về hint, zoom, indicator, decoration, biến hoặc phím ảo." },
+                { "engine.advancedDuplicate", "Thuộc tính nâng cao này đã tồn tại; hãy sửa dòng hiện có." },
+                { "msg.advanced", "Sửa thuộc tính nâng cao thất bại" }
             };
     }
 }
