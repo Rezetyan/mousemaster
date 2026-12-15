@@ -48,9 +48,14 @@ namespace MouseMasterConfigurator
         public string GetPropertyValue(string propertyKey)
         {
             PropertySpan span = FindSpan(propertyKey);
-            if (span == null)
-                return null;
+            return span == null ? null : ValueOf(span);
+        }
 
+        // Reads the value of one specific span. Enumerations must use this instead of
+        // a lookup by key: that lookup is O(n) per call (quadratic overall)
+        // and returns the first occurrence's value when a key is duplicated.
+        private string ValueOf(PropertySpan span)
+        {
             var builder = new StringBuilder();
             for (int index = span.Start; index <= span.End; index++)
             {
@@ -193,7 +198,7 @@ namespace MouseMasterConfigurator
             var invalid = new List<string>();
             foreach (PropertySpan span in EnumerateSpans())
             {
-                string value = GetPropertyValue(span.Key);
+                string value = ValueOf(span);
                 if (string.IsNullOrWhiteSpace(span.Key) || string.IsNullOrWhiteSpace(value))
                     invalid.Add(lines[span.Start]);
             }
@@ -209,7 +214,7 @@ namespace MouseMasterConfigurator
                     continue;
                 result.Add(new KeyValuePair<string, string>(
                     span.Key,
-                    GetPropertyValue(span.Key)));
+                    ValueOf(span)));
             }
             return result;
         }
@@ -221,7 +226,7 @@ namespace MouseMasterConfigurator
             {
                 result.Add(new KeyValuePair<string, string>(
                     span.Key,
-                    GetPropertyValue(span.Key)));
+                    ValueOf(span)));
             }
             return result;
         }
@@ -376,17 +381,43 @@ namespace MouseMasterConfigurator
         }
     }
 
+    /// <summary>
+    /// Ready-made configurations the GUI can switch to. Only presets that share the
+    /// neo-mousekeys property structure are listed, because the configurator edits
+    /// that structure; warpd, mouseable, neru and author use different layouts and
+    /// would be rewritten incorrectly on the next save.
+    /// </summary>
+    internal static class ConfigPresets
+    {
+        public const string ResourcePrefix = "MouseMasterConfigurator.Preset.";
+
+        /// <summary>Preset ids; each maps to a resource and an L10n key "preset.&lt;id&gt;".</summary>
+        public static readonly string[] Ids = { "ijkl", "wasd" };
+    }
+
     internal static class EmbeddedDefault
     {
         private const string ResourceName = "MouseMasterConfigurator.DefaultProperties";
 
         public static string ReadText()
         {
+            return ReadResource(ResourceName);
+        }
+
+        /// <summary>Reads an embedded preset (see <see cref="ConfigPresets"/>).</summary>
+        public static string ReadPreset(string presetId)
+        {
+            return ReadResource(ConfigPresets.ResourcePrefix + presetId);
+        }
+
+        private static string ReadResource(string resourceName)
+        {
             Assembly assembly = Assembly.GetExecutingAssembly();
-            using (Stream stream = assembly.GetManifestResourceStream(ResourceName))
+            using (Stream stream = assembly.GetManifestResourceStream(resourceName))
             {
                 if (stream == null)
-                    throw new InvalidOperationException("Embedded default configuration is missing.");
+                    throw new InvalidOperationException(
+                        "Embedded configuration is missing: " + resourceName);
                 using (var reader = new StreamReader(stream, new UTF8Encoding(false), true))
                     return reader.ReadToEnd();
             }

@@ -40,6 +40,21 @@ namespace MouseMasterConfigurator
         {
             string defaultText = EmbeddedDefault.ReadText();
             Assert(defaultText.Contains("key-alias.up.us-qwerty=i"), "embedded default is the expected IJKL profile");
+            foreach (string presetId in ConfigPresets.Ids)
+            {
+                string presetText = EmbeddedDefault.ReadPreset(presetId);
+                var presetEngine = new ConfiguratorEngine();
+                ConfiguratorState presetState = presetEngine.LoadState(presetText);
+                Assert(
+                    presetState.GetBindings("activate").Count > 0,
+                    "preset '" + presetId + "' loads with an activation shortcut");
+                Assert(
+                    presetEngine.Apply(presetText, presetState).Length > 0,
+                    "preset '" + presetId + "' survives a load/apply round trip");
+                Assert(
+                    L10n.T("preset." + presetId) != "preset." + presetId,
+                    "preset '" + presetId + "' has a localized title");
+            }
             Assert(BindingCatalog.Actions.Count >= 36, "catalog exposes all documented operation groups");
             Assert(BindingCatalog.NumericSettings.Count == 4, "catalog exposes four motion controls");
             Assert(
@@ -316,6 +331,13 @@ namespace MouseMasterConfigurator
                     "_recursive-hint-mode.set-variable.gui_test") ==
                 "_{!gui_test} +g | +h",
                 "multiline advanced expressions use valid properties continuations");
+            IList<KeyValuePair<string, string>> duplicateEntries =
+                ConfigDocument.Parse("a.b=1\nc.d=2\na.b=3\n").ActiveProperties();
+            Assert(
+                duplicateEntries.Count == 3 &&
+                duplicateEntries[0].Value == "1" &&
+                duplicateEntries[2].Value == "3",
+                "enumerating properties reports each duplicate key's own value");
             ConfiguratorState invalidMotion = ConfiguratorState.CreateDefaults();
             invalidMotion.MouseMaxVelocity = 0;
             bool invalidMotionRejected = false;
@@ -590,13 +612,14 @@ namespace MouseMasterConfigurator
                     VerifyMovementPage(form, "zh");
                     VerifyMousePage(form, "zh");
                     AssertLabelsFit(form, "zh");
+                    VerifyBottomBarLayout(form, "zh");
 
                     ComboBox languageCombo = FindDescendant<ComboBox>(
                         form,
                         delegate(ComboBox combo) { return true; });
                     Assert(
-                        languageCombo != null && languageCombo.Items.Count == 2,
-                        "sidebar offers a Chinese/English language switcher");
+                        languageCombo != null && languageCombo.Items.Count == 3,
+                        "sidebar offers a Chinese/English/Vietnamese language switcher");
                     languageCombo.SelectedIndex = 1;
                     PerformLayoutRecursively(form);
                     Assert(
@@ -615,7 +638,31 @@ namespace MouseMasterConfigurator
                     VerifyMovementPage(form, "en");
                     VerifyMousePage(form, "en");
                     AssertLabelsFit(form, "en");
+                    VerifyBottomBarLayout(form, "en");
+
+                    languageCombo.SelectedIndex = 2;
+                    PerformLayoutRecursively(form);
+                    Assert(
+                        L10n.Language == UiLanguage.Vietnamese,
+                        "the language switcher activates Vietnamese");
+                    Assert(
+                        form.Text == L10n.T("app.title"),
+                        "Vietnamese switch updates the window title");
+                    SelectCategory(form, generalButton);
+                    PerformLayoutRecursively(form);
+                    VerifyHeaderLayout(form, "vi");
+                    VerifyMovementPage(form, "vi");
+                    VerifyMousePage(form, "vi");
+                    AssertLabelsFit(form, "vi");
+                    VerifyBottomBarLayout(form, "vi");
                 }
+
+                Assert(
+                    L10n.MissingKeys(UiLanguage.Vietnamese).Count == 0,
+                    "the Vietnamese catalog defines every English key");
+                Assert(
+                    L10n.MissingKeys(UiLanguage.Chinese).Count == 0,
+                    "the Chinese catalog defines every English key");
             }
             finally
             {
@@ -891,6 +938,59 @@ namespace MouseMasterConfigurator
                 "OnCategoryClick",
                 BindingFlags.Instance | BindingFlags.NonPublic);
             handler.Invoke(form, new object[] { button, EventArgs.Empty });
+        }
+
+        /// <summary>
+        /// At the minimum window width the status text and the four bottom buttons must not
+        /// overlap, whatever the language (translations make the buttons wider).
+        /// </summary>
+        private static void VerifyBottomBarLayout(MainForm form, string languageTag)
+        {
+            Size originalSize = form.Size;
+            try
+            {
+                form.Size = form.MinimumSize;
+                PerformLayoutRecursively(form);
+
+                // Locate the bar through its Save button; other RoundedButtons exist elsewhere.
+                string saveText = L10n.T("button.save");
+                RoundedButton saveButton = FindDescendant<RoundedButton>(
+                    form,
+                    delegate(RoundedButton button)
+                    {
+                        return button.GetType() == typeof(RoundedButton) && button.Text == saveText;
+                    });
+                Assert(saveButton != null, "bottom bar Save button is present (" + languageTag + ")");
+                Control bar = saveButton.Parent;
+
+                var items = new List<Control>();
+                foreach (Control child in bar.Controls)
+                {
+                    if (child.GetType() == typeof(RoundedButton) || child is Label)
+                        items.Add(child);
+                }
+                Assert(items.Count >= 5, "bottom bar has the status label and four buttons (" + languageTag + ")");
+
+                for (int i = 0; i < items.Count; i++)
+                {
+                    Assert(
+                        items[i].Left >= 0 && items[i].Right <= bar.ClientSize.Width,
+                        "bottom bar control stays inside the bar at minimum width (" + languageTag + "): " +
+                        items[i].Text);
+                    for (int j = i + 1; j < items.Count; j++)
+                    {
+                        Assert(
+                            !items[i].Bounds.IntersectsWith(items[j].Bounds),
+                            "bottom bar controls do not overlap at minimum width (" + languageTag + "): \"" +
+                            items[i].Text + "\" vs \"" + items[j].Text + "\"");
+                    }
+                }
+            }
+            finally
+            {
+                form.Size = originalSize;
+                PerformLayoutRecursively(form);
+            }
         }
 
         private static void PerformLayoutRecursively(Control root)
